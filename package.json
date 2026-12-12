@@ -1,0 +1,20 @@
+{
+  "name": "outcome-meter",
+  "version": "1.0.0",
+  "description": "Pay only for AI work that passes QC (Stripe Billing meters + credit grants)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "setup": "node scripts/setup-stripe.js",
+    "advance": "node scripts/advance-clock.js",
+    "webhooks": "stripe listen --forward-to localhost:3000/webhook"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "stripe": "^23.3.0"
+  }
+}

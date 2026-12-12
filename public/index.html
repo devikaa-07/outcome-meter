@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outcome Meter - pay only for verified labels</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
+header{padding:20px 28px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:18px;margin:0}h1 small{color:var(--mut);font-weight:400;margin-left:8px}
+.pill{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.pill.live{color:var(--ok);border-color:var(--ok)}
+main{padding:24px 28px;display:grid;gap:20px;max-width:1200px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card.loss{border-color:var(--bad)}
+.card h2{margin:0 0 2px;font-size:16px}.sub{color:var(--mut);font-size:12px;margin-bottom:12px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mut)}
+.flag{color:var(--bad);font-weight:600}.good{color:var(--ok);font-weight:600}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+button.small{padding:3px 8px;font-size:12px}button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:500}.pass{color:var(--ok)}.fail{color:var(--bad)}
+h3{margin:0 0 10px;font-size:14px}
+#toast{position:fixed;bottom:20px;right:20px;background:#222736;border:1px solid var(--line);padding:10px 14px;border-radius:8px;display:none;max-width:380px}
+</style></head><body>
+<header>
+  <h1>Outcome Meter<small>Bill AI labelling teams only for labels that pass the client's QC</small></h1>
+  <div><span id="mode" class="pill"></span> <button class="ghost small" onclick="resetAll()">Reset demo</button></div>
+</header>
+<main>
+  <div class="grid" id="customers"></div>
+  <div class="card"><h3>Labels (latest first)</h3>
+    <table><thead><tr><th>Customer</th><th>Text</th><th>Gold</th><th>AI label</th><th>QC</th><th>Billed</th><th></th></tr></thead><tbody id="labels"></tbody></table></div>
+  <div class="card"><h3>Stripe webhook events</h3><div id="events" class="sub"></div>
+    <button class="ghost small" onclick="replay()">Replay last event (tests de-duplication)</button></div>
+</main>
+<div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
+async function run(key,size){try{const r=await api('/api/batch',{customerKey:key,size});toast(`${r.passed} verified and metered, ${r.failed} rejected and not billed`);load()}catch(e){toast(e.message)}}
+async function dispute(id){try{const r=await api('/api/dispute',{labelId:id});toast(`Credit grant issued (${r.cents}c) instead of a refund`);load()}catch(e){toast(e.message)}}
+async function pay(key){try{const r=await api('/api/checkout',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
+async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
+async function resetAll(){await api('/api/reset',{});load()}
+async function load(){
+  const s=await api('/api/state');
+  const m=$('#mode');m.textContent=s.mode==='mock'?'Mock Stripe (offline)':'Stripe test environment';m.className='pill'+(s.mode!=='mock'?' live':'');
+  $('#customers').innerHTML=s.customers.map(c=>`
+   <div class="card ${c.losing_money?'loss':''}">
+    <h2>${c.name} <span class="pill">${c.country}</span> ${c.active?'<span class="pill live">subscribed</span>':''}</h2>
+    <div class="sub">Pays ${c.price_cents}c per verified label</div>
+    <div class="kv">
+     <span>Verified (metered) labels</span><span>${c.verified}</span>
+     <span>Rejected by QC (never billed)</span><span>${c.rejected}</span>
+     <span>Credit grants issued</span><span>${usd(c.credits_cents)}</span>
+     <span>Revenue after credits</span><span>${usd(c.revenue_cents)}</span>
+     <span>AI cost</span><span>${usd(c.cost_cents)}</span>
+     <span>Margin</span><span class="${c.losing_money?'flag':'good'}">${usd(c.margin_cents)} ${c.losing_money?' LOSING MONEY':''}</span>
+     <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}</span>
+    </div>
+    ${c.invoice&&c.invoice.error?`<div class="sub" style="margin-top:8px">${c.invoice.error}</div>`:''}
+    <div class="row"><button onclick="run('${c.key}',10)">Run batch of 10</button>
+     <button class="ghost" onclick="run('${c.key}',25)">Run 25</button>
+     <button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button></div>
+   </div>`).join('');
+  $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${l.customer_key}</td><td>${l.text}</td><td>${l.gold}</td><td>${l.label}</td>
+   <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?'credited':'yes'):'no'}</td>
+   <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Run a batch to start.</td></tr>';
+  $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
+}
+load();setInterval(load,4000);
+</script></body></html>
