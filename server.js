@@ -310,7 +310,10 @@ app.post('/api/replay-last-event', (req, res) => {
   res.json({ result: handleEvent(lastEvent) }); // same event id again -> "duplicate"
 });
 
-app.post('/api/reset', (req, res) => { reset(); lastEvent = null; RUN_TAG = Date.now().toString(36); res.json({ ok: true }); });
+app.post('/api/reset', (req, res) => {
+  // Wipes every workspace, so only the operator (or the offline mock) may do it.
+  if (sp.mode !== 'mock' && !isOperator(req)) return res.status(403).json({ error: 'Only the operator can reset the demo.' });
+  reset(); lastEvent = null; RUN_TAG = Date.now().toString(36); res.json({ ok: true }); });
 
 app.get('/api/state', async (req, res) => {
   try {
@@ -340,7 +343,7 @@ app.get('/api/state', async (req, res) => {
     const events = db.prepare('SELECT * FROM events ORDER BY rowid DESC LIMIT 12').all();
     const u = currentUser(req);
     if (u) out.sort((a, b) => (b.key === u.key) - (a.key === u.key));
-    res.json({ mode: sp.mode, customers: out, labels, events, me: u ? { key: u.key, email: u.email, name: u.name } : null });
+    res.json({ mode: sp.mode, operator: op, customers: out, labels, events, me: u ? { key: u.key, email: u.email, name: u.name } : null });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
