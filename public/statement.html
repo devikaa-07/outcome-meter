@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outcome Meter - statement</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
+main{max-width:900px;margin:30px auto;padding:0 20px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}.sub{color:var(--mut);font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:500}
+.pass{color:var(--ok)}.fail{color:var(--bad)}.tot{display:grid;grid-template-columns:1fr auto;gap:6px 20px;max-width:380px;margin-left:auto}
+.tot .big{font-weight:700;font-size:16px;border-top:1px solid var(--line);padding-top:8px}
+button,a.btn{background:transparent;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer;text-decoration:none}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+@media print{body{background:#fff;color:#000}.card{border-color:#ccc;background:#fff}.no-print{display:none}.sub,th{color:#555}.pass{color:#0a7d4b}.fail{color:#c00}}
+</style></head><body><main>
+<div class="top no-print"><a class="btn" href="/">Back to dashboard</a><button onclick="window.print()">Print or save as PDF</button></div>
+<div class="card" id="head">Loading...</div>
+<div class="card"><h2>Billed and rejected items</h2><div class="sub" style="margin-bottom:8px">Every line shows what was checked, the result, and whether it was billed. Open a line to see the evidence.</div>
+<table><thead><tr><th>Item</th><th>Result</th><th>Billing</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="card"><h2>Amount</h2><div class="tot" id="tot"></div></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
+const ev=cs=>cs.map(c=>`<div><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span></div>`).join('');
+(async()=>{
+  const key=new URLSearchParams(location.search).get('c')||'';
+  const r=await fetch('/api/statement?customerKey='+encodeURIComponent(key));const d=await r.json();
+  if(!r.ok){$('#head').innerHTML=`<b>${esc(d.error||'Could not load the statement.')}</b>`;$('#rows').innerHTML='';return}
+  const c=d.customer;
+  $('#head').innerHTML=`<div class="top"><div><h1>Statement for ${esc(c.name)}</h1><div class="sub">Outcome Meter, billed in USD. ${esc(c.country)} customer.</div></div><div class="sub">Generated ${new Date().toISOString().slice(0,10)}</div></div>
+   <p class="sub" style="margin-top:12px">You are billed only for items that passed the agreed checks. Rejected items are never billed. A billed item you dispute is re-checked, and credited if it now fails.</p>`;
+  $('#rows').innerHTML=d.items.map(i=>`<tr><td>${esc(i.what)}<div class="sub">${esc(i.kind)}</div>${i.checks?`<details><summary class="sub">${esc(i.result)}</summary>${ev(i.checks)}</details>`:`<div class="sub">${esc(i.result)}</div>`}</td>
+   <td class="${i.verdict}">${i.verdict==='pass'?'Passed':'Rejected'}</td>
+   <td>${i.billed?(i.disputed?'Billed, then credited':'Billed'):'Not billed'}</td></tr>`).join('')||'<tr><td colspan="3" class="sub">No items yet.</td></tr>';
+  const inv=d.invoice&&!d.invoice.error?d.invoice:null;
+  $('#tot').innerHTML=`<span>${d.verified} approved x ${usd(c.price_cents)}</span><span>${usd(d.gross_cents)}</span>
+   <span>Credits for disputed items</span><span>${usd(-d.credits_cents)}</span>
+   ${c.prepaid?`<span>Prepaid wallet balance</span><span>${usd(c.wallet_cents)}</span>`:''}
+   <span class="big">Upcoming invoice${d.mode==='mock'?' (offline preview)':' (from Stripe)'}</span><span class="big">${inv?usd(inv.total_cents):'n/a'}</span>`;
+})();
+</script></body></html>

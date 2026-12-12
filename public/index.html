@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Outcome Meter - pay only for verified labels</title>
+<title>Outcome Meter - pay only for approved deliverables</title>
 <style>
 :root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
@@ -25,7 +25,7 @@ h3{margin:0 0 10px;font-size:14px}
 #toast{position:fixed;bottom:20px;right:20px;background:#222736;border:1px solid var(--line);padding:10px 14px;border-radius:8px;display:none;max-width:380px}
 </style></head><body>
 <header>
-  <h1>Outcome Meter<small>Bill AI labelling teams only for labels that pass the client's QC</small></h1>
+  <h1>Outcome Meter<small>Bill clients only for AI-delivered work that passes their checks</small></h1>
   <div><span id="auth"></span> <span id="mode" class="pill"></span> <button class="ghost small" onclick="resetAll()">Reset demo</button></div>
 </header>
 <main>
@@ -51,7 +51,7 @@ const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
 async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
 async function run(key,size){try{const r=await api('/api/batch',{customerKey:key,size});toast(`${r.passed} verified and metered, ${r.failed} rejected and not billed`+(r.stopped?'. Stopped early: wallet ran out':''));load()}catch(e){toast(e.message)}}
-async function dispute(id){try{const r=await api('/api/dispute',{labelId:id});toast(`Credit grant issued (${r.cents}c) instead of a refund`);load()}catch(e){toast(e.message)}}
+async function dispute(id){try{const r=await api('/api/dispute',{labelId:id});toast(`Credit grant of ${usd(r.cents)} issued instead of a refund`+(r.reason?'. '+r.reason:''));load()}catch(e){toast(e.message)}}
 async function pay(key){try{const r=await api('/api/checkout',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
 async function topup(key,cents){try{const r=await api('/api/topup',{customerKey:key,cents});location.href=r.url}catch(e){toast(e.message)}}
 async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
@@ -59,7 +59,8 @@ const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 function checksHtml(cs){return cs.map(c=>`<div style="margin:2px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span></div>`).join('')}
 async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';
   try{const r=await api('/api/deliverable',{customerKey:$('#vcust').value,url:$('#vurl').value,keyword:$('#vkw').value});
-    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'All checks passed. Billed (1 verified deliverable sent to the Stripe meter).':'Failed '+r.score+' checks. Not billed.'}</div>`+checksHtml(r.checks);load()}
+    const sx=r.stripe?`<div class="sub" style="margin:6px 0"><b>Stripe:</b> meter event <code>${esc(r.stripe.event_name)}</code> sent (id <code>${esc(r.stripe.identifier)}</code>)${r.stripe.upcoming_total_cents!=null?` &rarr; upcoming invoice now <b>${usd(r.stripe.upcoming_total_cents)}</b>`:''}</div>`:'';
+    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'All checks passed. Billed.':'Failed '+r.score+' checks. Not billed.'}</div>`+sx+checksHtml(r.checks);load()}
   catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}
   b.disabled=false;b.textContent='Verify and bill'}
 async function logout(){await api('/api/logout',{});load()}
@@ -73,30 +74,29 @@ async function load(){
   $('#customers').innerHTML=s.customers.map(c=>`
    <div class="card ${c.losing_money?'loss':''}">
     <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''}</h2>
-    <div class="sub">Pays ${c.price_cents}c per verified label</div>
+    <div class="sub">Pays ${usd(c.price_cents)} per approved deliverable</div>
     <div class="kv">
-     <span>Verified (metered) labels</span><span>${c.verified}</span>
-     <span>Rejected by QC (never billed)</span><span>${c.rejected}</span>
+     <span>Approved deliverables (metered)</span><span>${c.verified}</span>
+     <span>Rejected by checks (never billed)</span><span>${c.rejected}</span>
      <span>Credit grants issued</span><span>${usd(c.credits_cents)}</span>
      <span>Revenue after credits</span><span>${usd(c.revenue_cents)}</span>
-     <span>AI cost</span><span>${usd(c.cost_cents)}</span>
+     <span>Delivery cost (illustrative)</span><span>${usd(c.cost_cents)}</span>
      <span>Margin</span><span class="${c.losing_money?'flag':'good'}">${usd(c.margin_cents)} ${c.losing_money?' LOSING MONEY':''}</span>
      ${c.prepaid?`<span>Prepaid wallet</span><span class="${c.wallet_cents<c.price_cents?'flag':'good'}">${usd(c.wallet_cents)}${c.wallet_cents<c.price_cents?' EMPTY - work paused':''}</span>`:''}
      <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}</span>
     </div>
     ${c.invoice&&c.invoice.error?`<div class="sub" style="margin-top:8px">${c.invoice.error}</div>`:''}
-    <div class="row"><button onclick="run('${c.key}',10)">Run batch of 10</button>
-     <button class="ghost" onclick="run('${c.key}',25)">Run 25</button>
-     <button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button>
-     <button class="ghost" onclick="topup('${c.key}',100)">Top up $1</button>
-     <button class="ghost" onclick="topup('${c.key}',500)">Top up $5</button></div>
+    <div class="row"><button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button>
+     <button class="ghost" onclick="location.href='/statement.html?c=${c.key}'">View statement</button>
+     <button class="ghost" onclick="topup('${c.key}',10000)">Top up $100</button>
+     <button class="ghost" onclick="topup('${c.key}',50000)">Top up $500</button></div>
    </div>`).join('');
   const lsig=JSON.stringify(s.labels);if(window._lsig!==lsig){window._lsig=lsig;
   $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${esc(l.customer_key)}</td><td>${esc(l.text)}${l.evidence?`<details><summary class="sub">${esc(l.label)}</summary>${checksHtml(JSON.parse(l.evidence))}</details>`:''}</td><td>${l.gold}</td><td>${l.label}</td>
    <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?'credited':'yes'):'no'}</td>
-   <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Run a batch to start.</td></tr>';}
+   <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Verify a deliverable above to start.</td></tr>';}
   $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
 }
-const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');if(q.get('welcome'))toast('Welcome! Your workspace is ready. Run a batch to start.');
+const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');if(q.get('welcome'))toast('Welcome! Your workspace is ready. Verify a deliverable above to start.');
 load();setInterval(load,4000);
 </script></body></html>

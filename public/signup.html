@@ -12,15 +12,16 @@ input,select{width:100%;background:#0f1117;border:1px solid var(--line);border-r
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 button{margin-top:16px;width:100%;background:var(--acc);color:#fff;border:0;border-radius:8px;padding:10px;font:inherit;cursor:pointer}
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
-#err{color:var(--bad);margin-top:10px;min-height:18px}a{color:var(--acc)}
+#err,.e{color:var(--bad);margin-top:10px;min-height:18px}a{color:var(--acc)}
 .plan{font-size:13px;color:var(--mut);margin-top:10px}
 </style></head><body><main>
-<div><h1>Outcome Meter</h1><p>Pay only for AI work that passes your quality check.</p></div>
+<div><h1>Outcome Meter</h1><p style="margin:4px 0 10px"><a href="/guest" style="color:#7c6cf6">Just looking? Explore the demo workspace without signing up</a></p><p>Pay only for AI work that passes your quality check.</p></div>
 <div class="card">
   <b>Create your workspace</b>
-  <p class="plan">Standard plan: 5c per verified label. Rejected labels are never billed. Billed in USD.</p>
+  <p class="plan">Standard plan: $100 per approved deliverable. Pages that fail a check are never billed. Billed in USD.</p>
   <label>Company name</label><input id="company" placeholder="Acme AI Labs">
   <label>Work email</label><input id="email" type="email" placeholder="you@company.com">
+  <label>Password (8+ characters)</label><input id="password" type="password" autocomplete="new-password">
   <label>Billing address</label><input id="line1" placeholder="Street address">
   <div class="two"><div><label>City</label><input id="city"></div><div><label>Postal code</label><input id="postal"></div></div>
   <label>Country</label>
@@ -33,17 +34,25 @@ button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt
 <div class="card">
   <b>Already have a workspace?</b>
   <label>Work email</label><input id="lemail" type="email" placeholder="you@company.com">
-  <button class="ghost" onclick="login()">Log in</button>
-  <p class="plan">Demo log-in: email only, no password.</p>
+  <label>Password</label><input id="lpassword" type="password" autocomplete="current-password">
+  <button class="ghost" onclick="login()">Log in</button><div class="e" id="err_l"></div>
+  </div>
+<div class="card">
+  <b>Operator (deployer) access</b>
+  <label>Operator password</label><input id="oppw" type="password" autocomplete="current-password">
+  <button class="ghost" onclick="operator()">Operator log in</button><div class="e" id="err_o"></div>
+  <p class="plan">Sees every workspace and the demo accounts.</p>
 </div>
-<p><a href="/">Back to the demo dashboard</a></p>
+
 </main>
 <script>
 const $=s=>document.querySelector(s);
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
 async function signup(){$('#err').textContent='';
-  try{const r=await post('/api/signup',{company:$('#company').value,email:$('#email').value,line1:$('#line1').value,city:$('#city').value,postal:$('#postal').value,country:$('#country').value});location.href=r.url}
+  try{const r=await post('/api/signup',{company:$('#company').value,email:$('#email').value,password:$('#password').value,line1:$('#line1').value,city:$('#city').value,postal:$('#postal').value,country:$('#country').value});location.href=r.url}
   catch(e){$('#err').textContent=e.message}}
-async function login(){$('#err').textContent='';
-  try{await post('/api/login',{email:$('#lemail').value});location.href='/'}catch(e){$('#err').textContent=e.message}}
+async function login(){$('#err_l').textContent='';
+  try{await post('/api/login',{email:$('#lemail').value,password:$('#lpassword').value});location.href='/'}catch(e){$('#err_l').textContent=e.message}}
+async function operator(){$('#err_o').textContent='';
+  try{await post('/api/operator-login',{password:$('#oppw').value});location.href='/'}catch(e){$('#err_o').textContent=e.message}}
 </script></body></html>

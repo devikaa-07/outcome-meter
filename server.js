@@ -18,6 +18,14 @@ const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';'
 const currentUser = (req) => { const t = cookies(req).om_token; return t ? db.prepare('SELECT * FROM customers WHERE token=?').get(t) : null; };
 const setSession = (req, res, token) => res.cookie('om_token', token, { httpOnly: true, sameSite: 'lax',
   maxAge: 7 * 864e5, secure: req.headers['x-forwarded-proto'] === 'https' });
+// Passwords: scrypt with a random salt. Operator (the person who deployed this) has one password from the OPERATOR_PASSWORD env var.
+const hashPw = (pw) => { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex'); };
+const checkPw = (pw, stored) => { if (!stored) return false; const [salt, h] = stored.split(':');
+  const a = Buffer.from(h, 'hex'), b = crypto.scryptSync(pw, salt, 32); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const opToken = () => process.env.OPERATOR_PASSWORD ? crypto.createHash('sha256').update('om-op:' + process.env.OPERATOR_PASSWORD).digest('hex') : null;
+const isOperator = (req) => { const t = opToken(); return !!t && cookies(req).om_op === t; };
+// Illustrative cost to deliver one SEO deliverable (AI plus human review time), used for the margin view.
+const DELIVERY_COST_CENTS = 1500;
 const usdc = (c) => '$' + (c / 100).toFixed(2);
 
 // ---- Webhook handling: verified, de-duplicated, and it changes what the app shows ----
@@ -76,6 +84,13 @@ app.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
 });
 
 app.use(express.json());
+// Front door: the dashboard needs a login. Visitors land on the sign-up / log-in page.
+// "Explore the demo workspace" sets a guest cookie and shows the seeded demo accounts only.
+app.get('/guest', (req, res) => { res.cookie('om_guest', '1', { sameSite: 'lax', maxAge: 6 * 3600 * 1000 }); res.redirect('/'); });
+app.get(['/', '/index.html'], (req, res, next) => {
+  if (isOperator(req) || currentUser(req) || cookies(req).om_guest === '1') return next();
+  res.redirect('/signup.html');
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---- Core loop: label -> QC judge -> meter only verified outcomes ----
@@ -140,7 +155,7 @@ app.post('/api/deliverable', async (req, res) => {
       return res.status(402).json({ error: `Wallet empty for ${c.name}. Work paused until they top up.` });
     }
     const spent = db.prepare('SELECT COALESCE(SUM(cost_cents),0) s FROM labels WHERE customer_key=?').get(c.key).s;
-    if (spent + 0.5 > c.cost_cap_cents) return res.status(402).json({ error: `Budget guard: cost cap reached for ${c.name}.` });
+    if (spent + DELIVERY_COST_CENTS > c.cost_cap_cents) return res.status(402).json({ error: `Budget guard: cost cap reached for ${c.name}.` });
 
     let r;
     try { r = await verifyUrl(url, keyword); } catch (e) { return res.status(400).json({ error: e.message }); }
@@ -153,11 +168,17 @@ app.post('/api/deliverable', async (req, res) => {
       if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents - ? WHERE key=?').run(c.price_cents, c.key);
       billed = 1;
     }
-    db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at,evidence)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, c.key, 'deliverable', 0, r.url, 'all checks pass', `${r.score} checks`, r.passed ? 'pass' : 'fail', 0.5, billed,
-        new Date().toISOString(), JSON.stringify(r.checks));
-    res.json({ id, url: r.url, passed: r.passed, score: r.score, checks: r.checks, billed: !!billed });
+    db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at,evidence,keyword)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, c.key, 'deliverable', 0, r.url, 'all checks pass', `${r.score} checks`, r.passed ? 'pass' : 'fail', DELIVERY_COST_CENTS, billed,
+        new Date().toISOString(), JSON.stringify(r.checks), keyword);
+    let stripeProof = null;
+    if (billed) {
+      let upcoming = null;
+      try { const inv = await sp.upcomingInvoice(getCustomer(c.key)); upcoming = inv.total_cents; } catch (e) { /* preview is best effort */ }
+      stripeProof = { event_name: sp.EVENT_NAME, identifier: id, upcoming_total_cents: upcoming };
+    }
+    res.json({ id, url: r.url, passed: r.passed, score: r.score, checks: r.checks, billed: !!billed, stripe: stripeProof });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -169,12 +190,25 @@ app.post('/api/dispute', async (req, res) => {
     if (!l.billed) return res.status(400).json({ error: 'This label was never billed' });
     if (l.disputed) return res.status(400).json({ error: 'Already disputed and credited' });
     const c = getCustomer(l.customer_key);
+    // Trust mechanism: a disputed deliverable is re-checked against the live page. If it still
+    // passes every agreed check, the dispute is rejected with proof. If it now fails, credit is automatic.
+    let reason = null;
+    if (l.batch_id === 'deliverable') {
+      try {
+        const r = await verifyUrl(l.text, l.keyword || '');
+        if (r.passed) {
+          return res.status(409).json({ error: `Dispute rejected: re-checked just now and the page still passes all ${r.checks.length} agreed checks.`, checks: r.checks });
+        }
+        reason = `Re-check failed ${r.checks.filter((x) => !x.pass).length} of ${r.checks.length} checks`;
+        db.prepare('UPDATE labels SET evidence=? WHERE id=?').run(JSON.stringify(r.checks), l.id);
+      } catch (e) { reason = `Page could not be re-checked (${e.message})`; }
+    }
     const g = await sp.createCreditGrant(c, l, c.price_cents);
     db.prepare('UPDATE labels SET disputed=1 WHERE id=?').run(l.id);
     if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents + ? WHERE key=?').run(g.cents, c.key);
     db.prepare('INSERT INTO credit_grants(id,customer_key,label_id,cents,created_at) VALUES (?,?,?,?,?)')
       .run(g.id, c.key, l.id, g.cents, new Date().toISOString());
-    res.json({ creditGrant: g.id, cents: g.cents });
+    res.json({ creditGrant: g.id, cents: g.cents, reason });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -190,6 +224,8 @@ app.post('/api/signup', async (req, res) => {
     const b = req.body || {};
     const company = String(b.company || '').trim(), email = String(b.email || '').trim().toLowerCase();
     const country = String(b.country || '').trim().toUpperCase();
+    const password = String(b.password || '');
+    if (password.length < 8) return res.status(400).json({ error: 'Choose a password of at least 8 characters.' });
     const line1 = String(b.line1 || '').trim(), city = String(b.city || '').trim(), postal = String(b.postal || '').trim();
     if (company.length < 2 || company.length > 60) return res.status(400).json({ error: 'Enter your company name.' });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid work email.' });
@@ -198,21 +234,52 @@ app.post('/api/signup', async (req, res) => {
     const cid = await sp.createCustomer({ name: company, email, address: { line1, city, postal_code: postal, country } });
     const key = `${slug(company)}-${crypto.randomBytes(2).toString('hex')}`;
     const token = crypto.randomBytes(24).toString('hex');
-    db.prepare(`INSERT INTO customers(key,name,country,price_cents,cost_mult,accuracy,cost_cap_cents,stripe_customer_id,email,token)
-                VALUES (?,?,?,?,?,?,?,?,?,?)`).run(key, company, country, 5, 1.0, 0.85, 150, cid, email, token);
+    db.prepare(`INSERT INTO customers(key,name,country,price_cents,cost_mult,accuracy,cost_cap_cents,stripe_customer_id,email,token,pw_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(key, company, country, 10000, 1.0, 0.85, 150000, cid, email, token, hashPw(password));
     setSession(req, res, token);
     res.json({ url: await sp.createSignupCheckout(getCustomer(key), baseUrl) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post('/api/login', (req, res) => {
-  const c = db.prepare('SELECT * FROM customers WHERE email=?').get(String((req.body || {}).email || '').trim().toLowerCase());
-  if (!c) return res.status(404).json({ error: 'No account with that email. Sign up first.' });
+  const b = req.body || {};
+  const c = db.prepare('SELECT * FROM customers WHERE email=?').get(String(b.email || '').trim().toLowerCase());
+  if (!c || !checkPw(String(b.password || ''), c.pw_hash)) return res.status(401).json({ error: 'Wrong email or password.' });
   if (!c.token) { c.token = crypto.randomBytes(24).toString('hex'); db.prepare('UPDATE customers SET token=? WHERE key=?').run(c.token, c.key); }
   setSession(req, res, c.token);
   res.json({ ok: true });
 });
-app.post('/api/logout', (req, res) => { res.clearCookie('om_token'); res.json({ ok: true }); });
+// Operator (deployer) quick login: one password from the OPERATOR_PASSWORD env var; sees every workspace.
+app.post('/api/operator-login', (req, res) => {
+  const t = opToken();
+  if (!t) return res.status(503).json({ error: 'Operator login is not set up. Add OPERATOR_PASSWORD to the environment.' });
+  const given = crypto.createHash('sha256').update('om-op:' + String((req.body || {}).password || '')).digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(given), Buffer.from(t))) return res.status(401).json({ error: 'Wrong operator password.' });
+  res.cookie('om_op', t, { httpOnly: true, sameSite: 'lax', maxAge: 12 * 3600 * 1000, secure: req.headers['x-forwarded-proto'] === 'https' });
+  res.json({ ok: true });
+});
+app.post('/api/logout', (req, res) => { res.clearCookie('om_token'); res.clearCookie('om_op'); res.clearCookie('om_guest'); res.json({ ok: true }); });
+
+// ---- Client-facing statement: every billed item with its evidence, credits, and the live Stripe preview ----
+app.get('/api/statement', async (req, res) => {
+  try {
+    const c = getCustomer(String(req.query.customerKey || ''));
+    if (!c) return res.status(404).json({ error: 'Unknown customer' });
+    const u = currentUser(req);
+    if (c.token && !isOperator(req) && (!u || u.key !== c.key)) return res.status(403).json({ error: 'Log in to view this statement.' });
+    const rows = db.prepare('SELECT * FROM labels WHERE customer_key=? ORDER BY rowid DESC').all(c.key);
+    const credits = db.prepare('SELECT COALESCE(SUM(cents),0) s FROM credit_grants WHERE customer_key=?').get(c.key).s;
+    let invoice = null;
+    try { invoice = await sp.upcomingInvoice(c); } catch (e) { invoice = { error: e.message }; }
+    const items = rows.map((l) => ({ id: l.id, what: l.text, result: l.label, verdict: l.verdict, billed: !!l.billed, disputed: !!l.disputed,
+      kind: l.batch_id === 'deliverable' ? 'Live page check' : 'Labelled item', at: l.created_at,
+      checks: l.evidence ? JSON.parse(l.evidence) : null }));
+    const verified = rows.filter((l) => l.billed).length;
+    res.json({ customer: { key: c.key, name: c.name, country: c.country, price_cents: c.price_cents, prepaid: !!c.prepaid, wallet_cents: c.wallet_cents || 0 },
+      items, verified, rejected: rows.filter((l) => l.verdict === 'fail').length,
+      gross_cents: +(verified * c.price_cents).toFixed(2), credits_cents: credits, invoice, mode: sp.mode });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.post('/api/topup', async (req, res) => {
   try {
@@ -247,7 +314,11 @@ app.post('/api/reset', (req, res) => { reset(); lastEvent = null; RUN_TAG = Date
 
 app.get('/api/state', async (req, res) => {
   try {
-    const customers = db.prepare('SELECT * FROM customers').all();
+    const u0 = currentUser(req);
+    const allCustomers = db.prepare('SELECT * FROM customers').all();
+    // A signed-in client sees only their own workspace. Visitors see only the demo accounts, never other clients.
+    const op = isOperator(req);
+    const customers = op ? allCustomers : (u0 ? allCustomers.filter((c) => c.key === u0.key) : allCustomers.filter((c) => !c.token));
     const out = [];
     for (const c of customers) {
       const verified = db.prepare("SELECT COUNT(*) n FROM labels WHERE customer_key=? AND billed=1").get(c.key).n;
@@ -262,7 +333,10 @@ app.get('/api/state', async (req, res) => {
         revenue_cents: +revenue.toFixed(2), margin_cents: +(revenue - cost).toFixed(2),
         losing_money: revenue - cost < 0 && (verified + rejected) > 0, invoice });
     }
-    const labels = db.prepare('SELECT * FROM labels ORDER BY rowid DESC LIMIT 40').all();
+    const keys = customers.map((c) => c.key);
+    const labels = keys.length
+      ? db.prepare(`SELECT * FROM labels WHERE customer_key IN (${keys.map(() => '?').join(',')}) ORDER BY rowid DESC LIMIT 40`).all(...keys)
+      : [];
     const events = db.prepare('SELECT * FROM events ORDER BY rowid DESC LIMIT 12').all();
     const u = currentUser(req);
     if (u) out.sort((a, b) => (b.key === u.key) - (a.key === u.key));
