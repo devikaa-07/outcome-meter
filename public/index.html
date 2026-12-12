@@ -98,14 +98,14 @@ async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checki
     $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'All checks passed. Billed.':'Failed '+r.score+' checks. Not billed.'}</div>`+sx+checksHtml(r.checks);load()}
   catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}
   b.disabled=false;b.textContent='Verify and bill'}
-async function logout(){await api('/api/logout',{});load()}
+async function logout(){await api('/api/logout',{});location.href='/signup.html'}
 async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
   const s=await api('/api/state');
   renderSteps(s);
   $('#resetbtn').style.display=s.operator||s.mode==='mock'?'':'none';
   const m=$('#mode');m.textContent=s.mode==='mock'?'Mock Stripe (offline)':'Stripe test environment';m.className='pill'+(s.mode!=='mock'?' live':'');
-  $('#auth').innerHTML=s.me?`<span class="sub">Signed in as ${s.me.email}</span> <button class="ghost small" onclick="logout()">Sign out</button>`:'<a href="/signup.html" style="color:var(--acc);margin-right:8px">Sign up / Log in</a>';
+  $('#auth').innerHTML=s.me?`<span class="sub">Signed in as ${esc(s.me.email)}</span> <button class="ghost small" onclick="logout()">Sign out</button>`:(s.operator?`<span class="sub">Operator</span> <button class="ghost small" onclick="logout()">Sign out</button>`:`<span class="sub">Guest</span> <button class="ghost small" onclick="logout()">Exit demo</button> <a href="/signup.html" style="color:var(--acc);margin-left:6px">Sign up / Log in</a>`);
   const sel=$('#vcust'),cur=sel.value,opts=s.customers.map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join('');
   if(sel.dataset.sig!==opts){sel.innerHTML=opts;sel.dataset.sig=opts;if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;else if(s.me)sel.value=s.me.key}
   $('#customers').innerHTML=s.customers.map(c=>`
