@@ -41,9 +41,10 @@ const $=s=>document.querySelector(s);
 const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
 async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
-async function run(key,size){try{const r=await api('/api/batch',{customerKey:key,size});toast(`${r.passed} verified and metered, ${r.failed} rejected and not billed`);load()}catch(e){toast(e.message)}}
+async function run(key,size){try{const r=await api('/api/batch',{customerKey:key,size});toast(`${r.passed} verified and metered, ${r.failed} rejected and not billed`+(r.stopped?'. Stopped early: wallet ran out':''));load()}catch(e){toast(e.message)}}
 async function dispute(id){try{const r=await api('/api/dispute',{labelId:id});toast(`Credit grant issued (${r.cents}c) instead of a refund`);load()}catch(e){toast(e.message)}}
 async function pay(key){try{const r=await api('/api/checkout',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
+async function topup(key,cents){try{const r=await api('/api/topup',{customerKey:key,cents});location.href=r.url}catch(e){toast(e.message)}}
 async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
 async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
@@ -60,17 +61,21 @@ async function load(){
      <span>Revenue after credits</span><span>${usd(c.revenue_cents)}</span>
      <span>AI cost</span><span>${usd(c.cost_cents)}</span>
      <span>Margin</span><span class="${c.losing_money?'flag':'good'}">${usd(c.margin_cents)} ${c.losing_money?' LOSING MONEY':''}</span>
+     ${c.prepaid?`<span>Prepaid wallet</span><span class="${c.wallet_cents<c.price_cents?'flag':'good'}">${usd(c.wallet_cents)}${c.wallet_cents<c.price_cents?' EMPTY - work paused':''}</span>`:''}
      <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}</span>
     </div>
     ${c.invoice&&c.invoice.error?`<div class="sub" style="margin-top:8px">${c.invoice.error}</div>`:''}
     <div class="row"><button onclick="run('${c.key}',10)">Run batch of 10</button>
      <button class="ghost" onclick="run('${c.key}',25)">Run 25</button>
-     <button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button></div>
+     <button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button>
+     <button class="ghost" onclick="topup('${c.key}',100)">Top up $1</button>
+     <button class="ghost" onclick="topup('${c.key}',500)">Top up $5</button></div>
    </div>`).join('');
   $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${l.customer_key}</td><td>${l.text}</td><td>${l.gold}</td><td>${l.label}</td>
    <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?'credited':'yes'):'no'}</td>
    <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Run a batch to start.</td></tr>';
   $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
 }
+const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');
 load();setInterval(load,4000);
 </script></body></html>

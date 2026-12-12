@@ -7,7 +7,7 @@
     "start": "node server.js",
     "setup": "node scripts/setup-stripe.js",
     "advance": "node scripts/advance-clock.js",
-    "webhooks": "stripe listen --forward-to localhost:3000/webhook"
+    "webhooks": "stripe listen --events checkout.session.completed,invoice.paid,invoice.payment_failed,billing.credit_grant.created --forward-to localhost:3000/webhook"
   },
   "keywords": [],
   "author": "",
@@ -16,5 +16,8 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "stripe": "^23.3.0"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

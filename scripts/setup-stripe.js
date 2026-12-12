@@ -10,8 +10,10 @@ const stripe = require('stripe')(key);
 const PREFIX = process.env.TEAM_PREFIX || 'OM'; // prefix every object so teams sharing an account don't collide
 
 const BUYERS = [
-  { key: 'northwind', name: 'Northwind AI Lab', unitCents: '5', email: 'billing+northwind@example.com' },
-  { key: 'bluefin', name: 'Bluefin Evals', unitCents: '1', email: 'billing+bluefin@example.com' },
+  { key: 'northwind', name: 'Northwind AI Lab', unitCents: '5', email: 'billing+northwind@example.com',
+    address: { line1: '548 Market St', city: 'San Francisco', state: 'CA', postal_code: '94104', country: 'US' } },
+  { key: 'bluefin', name: 'Bluefin Evals', unitCents: '1', email: 'billing+bluefin@example.com',
+    address: { line1: '10 Downing Street', city: 'London', postal_code: 'SW1A 2AA', country: 'GB' } },
 ];
 
 (async () => {
@@ -35,7 +37,7 @@ const BUYERS = [
       nickname: `${PREFIX} ${b.name} per verified label`,
     });
     const cust = await stripe.customers.create({
-      name: `${PREFIX} ${b.name}`, email: b.email, test_clock: clock.id,
+      name: `${PREFIX} ${b.name}`, email: b.email, address: b.address, test_clock: clock.id,
       payment_method: 'pm_card_visa', invoice_settings: { default_payment_method: 'pm_card_visa' },
       metadata: { customer_key: b.key },
     });
@@ -47,4 +49,6 @@ const BUYERS = [
   fs.writeFileSync(path.join(__dirname, '..', 'stripe-ids.json'),
     JSON.stringify({ meterId: meter.id, meterEvent: meter.event_name, testClockId: clock.id, customers }, null, 2));
   console.log('\nSaved stripe-ids.json. Start the server with npm start.');
+  console.log('\nFor a hosted deploy, set this environment variable (object ids only, no secrets):');
+  console.log('STRIPE_IDS_JSON=' + JSON.stringify({ meterId: meter.id, meterEvent: meter.event_name, testClockId: clock.id, customers }));
 })().catch((e) => { console.error('Setup failed:', e.message); process.exit(1); });

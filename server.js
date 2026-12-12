@@ -7,20 +7,27 @@ const sp = require('./lib/stripe');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const baseUrl = process.env.BASE_URL || `http://localhost:${PORT}`;
+const baseUrl = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`;
 const getCustomer = (key) => db.prepare('SELECT * FROM customers WHERE key=?').get(key);
 let lastEvent = null;
+const usdc = (c) => '$' + (c / 100).toFixed(2);
 
 // ---- Webhook handling: verified, de-duplicated, and it changes what the app shows ----
 function handleEvent(evt) {
   lastEvent = evt;
   const o = (evt.data && evt.data.object) || {};
   let summary = evt.type;
-  if (evt.type === 'checkout.session.completed') {
+  let topup = null;
+  if (evt.type === 'checkout.session.completed' && o.metadata && o.metadata.type === 'wallet_topup') {
+    const cents = Number(o.metadata.amount_cents || o.amount_total || 0);
+    topup = { key: o.metadata.customer_key, cents, session: o.id };
+    summary = `Wallet topped up ${usdc(cents)} for ${topup.key}`;
+  } else if (evt.type === 'checkout.session.completed') {
     const key = o.client_reference_id || (o.metadata && o.metadata.customer_key);
     if (key) { db.prepare('UPDATE customers SET active=1 WHERE key=?').run(key); summary = `Subscription active for ${key}`; }
   } else if (evt.type === 'billing.credit_grant.created') {
-    summary = `Credit grant ${o.id} created${o.amount_cents ? ` (${o.amount_cents}c)` : ''}`;
+    const amt = o.amount_cents || (o.amount && o.amount.monetary && o.amount.monetary.value);
+    summary = `Credit grant ${o.id} created${amt ? ` (${amt}c)` : ''}`;
   } else if (evt.type === 'invoice.paid') {
     summary = `Invoice paid ${(o.amount_paid || 0) / 100} ${o.currency || ''}`;
   } else if (evt.type === 'invoice.payment_failed') {
@@ -28,7 +35,18 @@ function handleEvent(evt) {
   }
   const r = db.prepare('INSERT OR IGNORE INTO events(id,type,summary,received_at) VALUES (?,?,?,?)')
     .run(evt.id, evt.type, summary, new Date().toISOString());
-  return Number(r.changes) === 0 ? 'duplicate' : 'processed';
+  const result = Number(r.changes) === 0 ? 'duplicate' : 'processed';
+  // De-duplication matters most here: a replayed event must never add money to the wallet twice.
+  if (result === 'processed' && topup && getCustomer(topup.key)) applyTopup(topup);
+  return result;
+}
+function applyTopup({ key, cents, session }) {
+  const c = getCustomer(key);
+  db.prepare('UPDATE customers SET wallet_cents = wallet_cents + ?, prepaid = 1 WHERE key=?').run(cents, key);
+  sp.createTopupGrant(c, cents, session)
+    .then((gid) => db.prepare('INSERT OR IGNORE INTO wallet_topups(id,customer_key,cents,grant_id,created_at) VALUES (?,?,?,?,?)')
+      .run(session, key, cents, gid, new Date().toISOString()))
+    .catch((e) => console.error('Top-up credit grant failed:', e.message));
 }
 sp.onEvent(handleEvent);
 // Stripe rejects repeated meter event identifiers, so every app start (and reset) gets a fresh tag.
@@ -58,10 +76,19 @@ app.post('/api/batch', async (req, res) => {
       return res.status(402).json({ error: `Budget guard: AI cost cap of ${c.cost_cap_cents}c reached for ${c.name}. Batch not started.` });
     }
 
+    // Prepaid wallet guard: the meter will happily record usage past the balance, so the backend stops work.
+    if (c.prepaid && c.wallet_cents < c.price_cents) {
+      return res.status(402).json({ error: `Wallet empty for ${c.name}. Work paused until they top up.` });
+    }
+
     const runNo = db.prepare('SELECT COUNT(*) n FROM labels WHERE customer_key=?').get(c.key).n;
     const batchId = sp.rid('batch');
-    let passed = 0, failed = 0, metered = 0;
+    let passed = 0, failed = 0, metered = 0, stopped = false;
     for (let i = 0; i < size; i++) {
+      if (c.prepaid) {
+        const w = getCustomer(c.key).wallet_cents;
+        if (w < c.price_cents) { stopped = true; break; }
+      }
       const item = GOLD[(runNo + i) % GOLD.length];
       const { label, cost_cents } = labelItem(c, item, runNo + i);
       const verdict = judge(item, label);
@@ -69,13 +96,14 @@ app.post('/api/batch', async (req, res) => {
       let billed = 0;
       if (verdict === 'pass') {
         await sp.sendMeterEvent(c, id); // identifier = label id, so a retry can never bill twice
+        if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents - ? WHERE key=?').run(c.price_cents, c.key);
         billed = 1; passed++; metered++;
       } else failed++;
       db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at)
                   VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, c.key, batchId, item.id, item.text, item.gold, label, verdict, cost_cents, billed, new Date().toISOString());
     }
-    res.json({ batchId, size, passed, failed, metered });
+    res.json({ batchId, size, passed, failed, metered, stopped });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -89,6 +117,7 @@ app.post('/api/dispute', async (req, res) => {
     const c = getCustomer(l.customer_key);
     const g = await sp.createCreditGrant(c, l, c.price_cents);
     db.prepare('UPDATE labels SET disputed=1 WHERE id=?').run(l.id);
+    if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents + ? WHERE key=?').run(g.cents, c.key);
     db.prepare('INSERT INTO credit_grants(id,customer_key,label_id,cents,created_at) VALUES (?,?,?,?,?)')
       .run(g.id, c.key, l.id, g.cents, new Date().toISOString());
     res.json({ creditGrant: g.id, cents: g.cents });
@@ -98,6 +127,23 @@ app.post('/api/dispute', async (req, res) => {
 app.post('/api/checkout', async (req, res) => {
   try { res.json({ url: await sp.createCheckout(getCustomer(req.body.customerKey), baseUrl) }); }
   catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/topup', async (req, res) => {
+  try {
+    const c = getCustomer(req.body.customerKey);
+    if (!c) return res.status(404).json({ error: 'Unknown customer' });
+    const cents = Math.round(Number(req.body.cents));
+    if (!(cents >= 50 && cents <= 50000)) return res.status(400).json({ error: 'Top-up must be between $0.50 and $500 (Stripe minimum charge is $0.50).' });
+    res.json({ url: await sp.createTopupCheckout(c, cents, baseUrl) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/mock-topup', (req, res) => {
+  if (sp.mode !== 'mock') return res.status(404).end();
+  handleEvent({ id: sp.rid('evt'), type: 'checkout.session.completed',
+    data: { object: { id: sp.rid('cs'), metadata: { type: 'wallet_topup', customer_key: req.query.key, amount_cents: req.query.cents } } } });
+  res.redirect('/?topup=' + req.query.key);
 });
 
 app.get('/api/mock-checkout', (req, res) => {
@@ -126,7 +172,7 @@ app.get('/api/state', async (req, res) => {
       const revenue = verified * c.price_cents - credits;
       let invoice = null;
       try { invoice = await sp.upcomingInvoice(c); } catch (e) { invoice = { error: e.message }; }
-      out.push({ key: c.key, name: c.name, country: c.country, price_cents: c.price_cents, active: !!c.active,
+      out.push({ wallet_cents: +(c.wallet_cents || 0).toFixed(2), prepaid: !!c.prepaid, key: c.key, name: c.name, country: c.country, price_cents: c.price_cents, active: !!c.active,
         verified, rejected, cost_cents: +cost.toFixed(2), credits_cents: credits,
         revenue_cents: +revenue.toFixed(2), margin_cents: +(revenue - cost).toFixed(2),
         losing_money: revenue - cost < 0 && (verified + rejected) > 0, invoice });
