@@ -26,10 +26,19 @@ h3{margin:0 0 10px;font-size:14px}
 </style></head><body>
 <header>
   <h1>Outcome Meter<small>Bill AI labelling teams only for labels that pass the client's QC</small></h1>
-  <div><span id="mode" class="pill"></span> <button class="ghost small" onclick="resetAll()">Reset demo</button></div>
+  <div><span id="auth"></span> <span id="mode" class="pill"></span> <button class="ghost small" onclick="resetAll()">Reset demo</button></div>
 </header>
 <main>
   <div class="grid" id="customers"></div>
+  <div class="card"><h3>Verify a client deliverable (live page check)</h3>
+    <div class="sub">Paste a published page URL. The server fetches it and runs hard SEO checks. It is billed through Stripe only if every check passes.</div>
+    <div class="row" style="margin-top:0">
+      <select id="vcust" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></select>
+      <input id="vurl" placeholder="https://client-site.com/collections/example" style="flex:2;min-width:240px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
+      <input id="vkw" placeholder="target keyword (optional)" style="flex:1;min-width:160px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
+      <button id="vbtn" onclick="verify()">Verify and bill</button>
+    </div>
+    <div id="vresult" style="margin-top:12px"></div></div>
   <div class="card"><h3>Labels (latest first)</h3>
     <table><thead><tr><th>Customer</th><th>Text</th><th>Gold</th><th>AI label</th><th>QC</th><th>Billed</th><th></th></tr></thead><tbody id="labels"></tbody></table></div>
   <div class="card"><h3>Stripe webhook events</h3><div id="events" class="sub"></div>
@@ -46,13 +55,24 @@ async function dispute(id){try{const r=await api('/api/dispute',{labelId:id});to
 async function pay(key){try{const r=await api('/api/checkout',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
 async function topup(key,cents){try{const r=await api('/api/topup',{customerKey:key,cents});location.href=r.url}catch(e){toast(e.message)}}
 async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function checksHtml(cs){return cs.map(c=>`<div style="margin:2px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span></div>`).join('')}
+async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';
+  try{const r=await api('/api/deliverable',{customerKey:$('#vcust').value,url:$('#vurl').value,keyword:$('#vkw').value});
+    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'All checks passed. Billed (1 verified deliverable sent to the Stripe meter).':'Failed '+r.score+' checks. Not billed.'}</div>`+checksHtml(r.checks);load()}
+  catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}
+  b.disabled=false;b.textContent='Verify and bill'}
+async function logout(){await api('/api/logout',{});load()}
 async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
   const s=await api('/api/state');
   const m=$('#mode');m.textContent=s.mode==='mock'?'Mock Stripe (offline)':'Stripe test environment';m.className='pill'+(s.mode!=='mock'?' live':'');
+  $('#auth').innerHTML=s.me?`<span class="sub">Signed in as ${s.me.email}</span> <button class="ghost small" onclick="logout()">Sign out</button>`:'<a href="/signup.html" style="color:var(--acc);margin-right:8px">Sign up / Log in</a>';
+  const sel=$('#vcust'),cur=sel.value,opts=s.customers.map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join('');
+  if(sel.dataset.sig!==opts){sel.innerHTML=opts;sel.dataset.sig=opts;if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;else if(s.me)sel.value=s.me.key}
   $('#customers').innerHTML=s.customers.map(c=>`
    <div class="card ${c.losing_money?'loss':''}">
-    <h2>${c.name} <span class="pill">${c.country}</span> ${c.active?'<span class="pill live">subscribed</span>':''}</h2>
+    <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''}</h2>
     <div class="sub">Pays ${c.price_cents}c per verified label</div>
     <div class="kv">
      <span>Verified (metered) labels</span><span>${c.verified}</span>
@@ -71,11 +91,12 @@ async function load(){
      <button class="ghost" onclick="topup('${c.key}',100)">Top up $1</button>
      <button class="ghost" onclick="topup('${c.key}',500)">Top up $5</button></div>
    </div>`).join('');
-  $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${l.customer_key}</td><td>${l.text}</td><td>${l.gold}</td><td>${l.label}</td>
+  const lsig=JSON.stringify(s.labels);if(window._lsig!==lsig){window._lsig=lsig;
+  $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${esc(l.customer_key)}</td><td>${esc(l.text)}${l.evidence?`<details><summary class="sub">${esc(l.label)}</summary>${checksHtml(JSON.parse(l.evidence))}</details>`:''}</td><td>${l.gold}</td><td>${l.label}</td>
    <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?'credited':'yes'):'no'}</td>
-   <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Run a batch to start.</td></tr>';
+   <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Run a batch to start.</td></tr>';}
   $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
 }
-const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');
+const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');if(q.get('welcome'))toast('Welcome! Your workspace is ready. Run a batch to start.');
 load();setInterval(load,4000);
 </script></body></html>

@@ -1,15 +1,23 @@
 require('dotenv').config();
 const express = require('express');
+const crypto = require('crypto');
 const path = require('path');
 const { db, reset } = require('./lib/db');
 const { GOLD, labelItem, judge } = require('./lib/engine');
 const sp = require('./lib/stripe');
+const { verifyUrl } = require('./lib/verify');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const baseUrl = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`;
 const getCustomer = (key) => db.prepare('SELECT * FROM customers WHERE key=?').get(key);
 let lastEvent = null;
+// Demo-grade session: a random token in an httpOnly cookie. Log-in is by email only (no password).
+const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((x) => x.trim().split('='))
+  .filter((a) => a[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+const currentUser = (req) => { const t = cookies(req).om_token; return t ? db.prepare('SELECT * FROM customers WHERE token=?').get(t) : null; };
+const setSession = (req, res, token) => res.cookie('om_token', token, { httpOnly: true, sameSite: 'lax',
+  maxAge: 7 * 864e5, secure: req.headers['x-forwarded-proto'] === 'https' });
 const usdc = (c) => '$' + (c / 100).toFixed(2);
 
 // ---- Webhook handling: verified, de-duplicated, and it changes what the app shows ----
@@ -24,7 +32,14 @@ function handleEvent(evt) {
     summary = `Wallet topped up ${usdc(cents)} for ${topup.key}`;
   } else if (evt.type === 'checkout.session.completed') {
     const key = o.client_reference_id || (o.metadata && o.metadata.customer_key);
-    if (key) { db.prepare('UPDATE customers SET active=1 WHERE key=?').run(key); summary = `Subscription active for ${key}`; }
+    if (key) {
+      db.prepare('UPDATE customers SET active=1 WHERE key=?').run(key);
+      const cu = getCustomer(key);
+      if (cu && o.subscription && o.customer && o.customer === cu.stripe_customer_id) {
+        db.prepare('UPDATE customers SET subscription_id=? WHERE key=?').run(o.subscription, key);
+      }
+      summary = `Subscription active for ${key}`;
+    }
   } else if (evt.type === 'billing.credit_grant.created') {
     const amt = o.amount_cents || (o.amount && o.amount.monetary && o.amount.monetary.value);
     summary = `Credit grant ${o.id} created${amt ? ` (${amt}c)` : ''}`;
@@ -107,6 +122,45 @@ app.post('/api/batch', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ---- Real verification: fetch a live client page, run hard checks, bill only if ALL pass ----
+const verifyHits = [];
+app.post('/api/deliverable', async (req, res) => {
+  try {
+    const now = Date.now();
+    while (verifyHits.length && now - verifyHits[0] > 60000) verifyHits.shift();
+    if (verifyHits.length >= 20) return res.status(429).json({ error: 'Too many verifications this minute. Try again shortly.' });
+    verifyHits.push(now);
+
+    const c = getCustomer(req.body.customerKey);
+    if (!c) return res.status(404).json({ error: 'Unknown customer' });
+    const url = String(req.body.url || '').trim();
+    if (!url) return res.status(400).json({ error: 'Enter the page URL to verify.' });
+    const keyword = String(req.body.keyword || '').trim().slice(0, 80);
+    if (c.prepaid && c.wallet_cents < c.price_cents) {
+      return res.status(402).json({ error: `Wallet empty for ${c.name}. Work paused until they top up.` });
+    }
+    const spent = db.prepare('SELECT COALESCE(SUM(cost_cents),0) s FROM labels WHERE customer_key=?').get(c.key).s;
+    if (spent + 0.5 > c.cost_cap_cents) return res.status(402).json({ error: `Budget guard: cost cap reached for ${c.name}.` });
+
+    let r;
+    try { r = await verifyUrl(url, keyword); } catch (e) { return res.status(400).json({ error: e.message }); }
+
+    const n = db.prepare('SELECT COUNT(*) n FROM labels WHERE customer_key=?').get(c.key).n;
+    const id = `${c.key}-${RUN_TAG}-d${n}`;
+    let billed = 0;
+    if (r.passed) {
+      await sp.sendMeterEvent(c, id);
+      if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents - ? WHERE key=?').run(c.price_cents, c.key);
+      billed = 1;
+    }
+    db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at,evidence)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, c.key, 'deliverable', 0, r.url, 'all checks pass', `${r.score} checks`, r.passed ? 'pass' : 'fail', 0.5, billed,
+        new Date().toISOString(), JSON.stringify(r.checks));
+    res.json({ id, url: r.url, passed: r.passed, score: r.score, checks: r.checks, billed: !!billed });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Customer disputes a delivered (billed) label -> credit grant, not a refund.
 app.post('/api/dispute', async (req, res) => {
   try {
@@ -129,6 +183,37 @@ app.post('/api/checkout', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ---- Sign-up flow: company details -> Stripe customer -> Checkout subscription -> own workspace ----
+const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'client';
+app.post('/api/signup', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const company = String(b.company || '').trim(), email = String(b.email || '').trim().toLowerCase();
+    const country = String(b.country || '').trim().toUpperCase();
+    const line1 = String(b.line1 || '').trim(), city = String(b.city || '').trim(), postal = String(b.postal || '').trim();
+    if (company.length < 2 || company.length > 60) return res.status(400).json({ error: 'Enter your company name.' });
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid work email.' });
+    if (!/^[A-Z]{2}$/.test(country) || !line1 || !city || !postal) return res.status(400).json({ error: 'Enter your full billing address.' });
+    if (db.prepare('SELECT 1 FROM customers WHERE email=?').get(email)) return res.status(409).json({ error: 'That email is already registered. Use Log in instead.' });
+    const cid = await sp.createCustomer({ name: company, email, address: { line1, city, postal_code: postal, country } });
+    const key = `${slug(company)}-${crypto.randomBytes(2).toString('hex')}`;
+    const token = crypto.randomBytes(24).toString('hex');
+    db.prepare(`INSERT INTO customers(key,name,country,price_cents,cost_mult,accuracy,cost_cap_cents,stripe_customer_id,email,token)
+                VALUES (?,?,?,?,?,?,?,?,?,?)`).run(key, company, country, 5, 1.0, 0.85, 150, cid, email, token);
+    setSession(req, res, token);
+    res.json({ url: await sp.createSignupCheckout(getCustomer(key), baseUrl) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/login', (req, res) => {
+  const c = db.prepare('SELECT * FROM customers WHERE email=?').get(String((req.body || {}).email || '').trim().toLowerCase());
+  if (!c) return res.status(404).json({ error: 'No account with that email. Sign up first.' });
+  if (!c.token) { c.token = crypto.randomBytes(24).toString('hex'); db.prepare('UPDATE customers SET token=? WHERE key=?').run(c.token, c.key); }
+  setSession(req, res, c.token);
+  res.json({ ok: true });
+});
+app.post('/api/logout', (req, res) => { res.clearCookie('om_token'); res.json({ ok: true }); });
+
 app.post('/api/topup', async (req, res) => {
   try {
     const c = getCustomer(req.body.customerKey);
@@ -150,7 +235,7 @@ app.get('/api/mock-checkout', (req, res) => {
   if (sp.mode !== 'mock') return res.status(404).end();
   handleEvent({ id: sp.rid('evt'), type: 'checkout.session.completed',
     data: { object: { client_reference_id: req.query.key } } });
-  res.redirect('/?paid=' + req.query.key);
+  res.redirect(req.query.welcome ? '/?welcome=1' : '/?paid=' + req.query.key);
 });
 
 app.post('/api/replay-last-event', (req, res) => {
@@ -179,7 +264,9 @@ app.get('/api/state', async (req, res) => {
     }
     const labels = db.prepare('SELECT * FROM labels ORDER BY rowid DESC LIMIT 40').all();
     const events = db.prepare('SELECT * FROM events ORDER BY rowid DESC LIMIT 12').all();
-    res.json({ mode: sp.mode, customers: out, labels, events });
+    const u = currentUser(req);
+    if (u) out.sort((a, b) => (b.key === u.key) - (a.key === u.key));
+    res.json({ mode: sp.mode, customers: out, labels, events, me: u ? { key: u.key, email: u.email, name: u.name } : null });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

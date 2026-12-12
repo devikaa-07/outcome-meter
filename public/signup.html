@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outcome Meter - sign up</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--acc:#7c6cf6;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
+main{max-width:520px;margin:40px auto;padding:0 20px;display:grid;gap:18px}
+h1{font-size:22px;margin:0}p{color:var(--mut);margin:4px 0 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+label{display:block;font-size:12px;color:var(--mut);margin:12px 0 4px}
+input,select{width:100%;background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:9px 10px;color:var(--txt);font:inherit}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{margin-top:16px;width:100%;background:var(--acc);color:#fff;border:0;border-radius:8px;padding:10px;font:inherit;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+#err{color:var(--bad);margin-top:10px;min-height:18px}a{color:var(--acc)}
+.plan{font-size:13px;color:var(--mut);margin-top:10px}
+</style></head><body><main>
+<div><h1>Outcome Meter</h1><p>Pay only for AI work that passes your quality check.</p></div>
+<div class="card">
+  <b>Create your workspace</b>
+  <p class="plan">Standard plan: 5c per verified label. Rejected labels are never billed. Billed in USD.</p>
+  <label>Company name</label><input id="company" placeholder="Acme AI Labs">
+  <label>Work email</label><input id="email" type="email" placeholder="you@company.com">
+  <label>Billing address</label><input id="line1" placeholder="Street address">
+  <div class="two"><div><label>City</label><input id="city"></div><div><label>Postal code</label><input id="postal"></div></div>
+  <label>Country</label>
+  <select id="country"><option value="US">United States</option><option value="GB">United Kingdom</option><option value="DE">Germany</option>
+   <option value="FR">France</option><option value="SG">Singapore</option><option value="AE">United Arab Emirates</option>
+   <option value="AU">Australia</option><option value="CA">Canada</option></select>
+  <button onclick="signup()">Continue to payment (Stripe Checkout)</button>
+  <div id="err"></div>
+</div>
+<div class="card">
+  <b>Already have a workspace?</b>
+  <label>Work email</label><input id="lemail" type="email" placeholder="you@company.com">
+  <button class="ghost" onclick="login()">Log in</button>
+  <p class="plan">Demo log-in: email only, no password.</p>
+</div>
+<p><a href="/">Back to the demo dashboard</a></p>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
+async function signup(){$('#err').textContent='';
+  try{const r=await post('/api/signup',{company:$('#company').value,email:$('#email').value,line1:$('#line1').value,city:$('#city').value,postal:$('#postal').value,country:$('#country').value});location.href=r.url}
+  catch(e){$('#err').textContent=e.message}}
+async function login(){$('#err').textContent='';
+  try{await post('/api/login',{email:$('#lemail').value});location.href='/'}catch(e){$('#err').textContent=e.message}}
+</script></body></html>
