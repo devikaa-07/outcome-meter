@@ -183,6 +183,9 @@ app.post('/api/deliverable', async (req, res) => {
     let r;
     try { r = await verifyUrl(url, keyword, rules); } catch (e) { return res.status(400).json({ error: e.message }); }
 
+    // Free preview: run the checks and show the result without billing or logging anything.
+    if (req.body.dryRun) return res.json({ dryRun: true, url: r.url, passed: r.passed, score: r.score, checks: r.checks, billed: false, price_cents: c.price_cents });
+
     const n = db.prepare('SELECT COUNT(*) n FROM labels WHERE customer_key=?').get(c.key).n;
     const id = `${c.key}-${RUN_TAG}-d${n}`;
     let billed = 0;

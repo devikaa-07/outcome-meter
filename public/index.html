@@ -43,12 +43,12 @@ h3{margin:0 0 10px;font-size:14px}
   <div class="card" id="steps"></div>
   <div class="grid" id="customers"></div>
   <div class="card"><h3>Verify a client deliverable (live page check)</h3>
-    <div class="sub">Paste a published page URL. The server fetches it and runs hard SEO checks. It is billed through Stripe only if every check passes.</div>
+    <div class="sub">Paste a published page URL. The server fetches it and runs the checks for free. You then confirm, and it is billed through Stripe only if every check passes.</div>
     <div class="row" style="margin-top:0">
       <select id="vcust" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></select>
       <input id="vurl" placeholder="https://client-site.com/collections/example" style="flex:2;min-width:240px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
       <input id="vkw" placeholder="target keyword (optional)" style="flex:1;min-width:160px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
-      <button id="vbtn" onclick="verify()">Verify and bill</button>
+      <button id="vbtn" onclick="verify()">Check page (free)</button>
     </div>
     <div id="vresult" style="margin-top:12px"></div></div>
   <div class="card"><h3>Agreed standard and spend limit</h3>
@@ -92,13 +92,13 @@ function renderSteps(s){
   let now=st.findIndex(x=>!x.d&&!x.opt);
   const hint=now<0?{m:'All done. The client pays one invoice for the approved pages, and any failed page was never billed. Try a dispute or View statement.'}
    :now===1?{m:'Next: subscribe so Stripe can invoice this client. Use test card 4242 4242 4242 4242.',a:'Subscribe (Checkout)',f:`pay('${c.key}')`}
-   :now===3?{m:'Next: paste a published page URL below and click Verify and bill. A page is billed only if every check passes.',a:'Go to the checker',f:"document.getElementById('vurl').focus()"}
+   :now===3?{m:'Next: paste a published page URL below and click Check page. It is billed only after every check passes and you confirm.',a:'Go to the checker',f:"document.getElementById('vurl').focus()"}
    :now===4?{m:'That page failed a check, so nothing was billed. Fix it or try another page.',a:'Try another page',f:"document.getElementById('vurl').focus()"}
    :{m:'Stripe is counting the usage. The invoice amount can take a few minutes to update.'};
   el.innerHTML=`<div class="sub" style="margin-bottom:6px">Progress for <b>${esc(c.name)}</b></div>
    <div class="steps">${st.map((x,i)=>`<div class="step ${x.d?'done':(i===now?'now':'')}"><div class="bar"></div><div class="t"><span class="n">${x.d?'&#10003;':i+1}</span>${x.t}</div></div>`).join('')}</div>
    <div class="hint"><span>${hint.m}</span>${hint.a?`<button onclick="${hint.f}">${hint.a}</button>`:''}</div>
-   <div class="flowline" style="margin-top:10px">How it works: a page is fetched live, 8 checks run, <b>all pass</b> then one $100 usage event goes to the Stripe meter and onto the invoice. <b>Any fail</b> then nothing is billed. A dispute re-checks the page and credits the client if it now fails.</div>`;
+   <div class="flowline" style="margin-top:10px">How it works: a page is fetched live and checked for free. If <b>all checks pass</b> and you confirm, one $100 usage event goes to the Stripe meter and onto the invoice. <b>Any fail</b> then nothing is billed. A dispute re-checks the page and credits the client if it now fails.</div>`;
 }
 
 const $=s=>document.querySelector(s);
@@ -129,12 +129,20 @@ async function topup(key,cents){try{const r=await api('/api/topup',{customerKey:
 async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
 const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function checksHtml(cs){return cs.map(c=>`<div style="margin:2px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span></div>`).join('')}
-async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';
-  try{const r=await api('/api/deliverable',{customerKey:$('#vcust').value,url:$('#vurl').value,keyword:$('#vkw').value});
-    const sx=r.stripe?`<div class="sub" style="margin:6px 0"><b>Stripe:</b> meter event <code>${esc(r.stripe.event_name)}</code> sent (id <code>${esc(r.stripe.identifier)}</code>)${r.stripe.upcoming_total_cents!=null?` &rarr; upcoming invoice now <b>${usd(r.stripe.upcoming_total_cents)}</b>`:''}</div>`:'';
-    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'All checks passed. Billed.':'Failed '+r.score+' checks. Not billed.'}</div>`+sx+checksHtml(r.checks);load()}
+let _pending=null;
+async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';_pending=null;
+  try{const body={customerKey:$('#vcust').value,url:$('#vurl').value,keyword:$('#vkw').value};
+    const r=await api('/api/deliverable',{...body,dryRun:true});
+    if(r.passed)_pending=body;
+    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?`All ${r.checks.length} checks passed. Nothing has been billed yet.`:'Failed '+r.score+' checks. Nothing billed, so fix the page and check again.'}</div>`
+      +(r.passed?`<div class="row" style="margin:8px 0"><button id="cbtn" onclick="confirmBill()">Confirm and bill ${usd(r.price_cents)}</button><span class="sub" style="margin:0;align-self:center">The page is re-checked at the moment you confirm.</span></div>`:'')+checksHtml(r.checks)}
   catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}
-  b.disabled=false;b.textContent='Verify and bill'}
+  b.disabled=false;b.textContent='Check page (free)'}
+async function confirmBill(){const b=$('#cbtn');if(!_pending)return;b.disabled=true;b.textContent='Billing...';
+  try{const r=await api('/api/deliverable',_pending);_pending=null;
+    const sx=r.stripe?`<div class="sub" style="margin:6px 0"><b>Stripe:</b> meter event <code>${esc(r.stripe.event_name)}</code> sent (id <code>${esc(r.stripe.identifier)}</code>)${r.stripe.upcoming_total_cents!=null?` &rarr; upcoming invoice now <b>${usd(r.stripe.upcoming_total_cents)}</b>`:''}</div>`:'';
+    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'Confirmed. Billed.':'The page changed and now fails '+(r.checks.length-Number(r.score.split('/')[0]))+' check(s). Not billed.'}</div>`+sx+checksHtml(r.checks);load()}
+  catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}}
 async function logout(){await api('/api/logout',{});location.href='/signup.html'}
 async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
