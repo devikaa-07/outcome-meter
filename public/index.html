@@ -32,6 +32,7 @@ h3{margin:0 0 10px;font-size:14px}
 .step .n{display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:50%;border:1px solid var(--line);font-size:11px;margin-right:6px}
 .step.done .n{background:var(--ok);border-color:var(--ok);color:#06251a}.step.now .n{border-color:var(--acc);color:var(--acc)}
 .hint{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#11131b;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.num{width:64px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px;font:inherit}
 .flowline{color:var(--mut);font-size:12.5px}
 </style></head><body>
 <header>
@@ -50,6 +51,25 @@ h3{margin:0 0 10px;font-size:14px}
       <button id="vbtn" onclick="verify()">Verify and bill</button>
     </div>
     <div id="vresult" style="margin-top:12px"></div></div>
+  <div class="card"><h3>Agreed standard and spend limit</h3>
+    <div class="sub">What counts as an approved deliverable for this client. Pages are checked against these rules, and a dispute re-check uses the same rules.</div>
+    <div class="row" style="margin-top:0;align-items:center">
+      <select id="scust" onchange="load()" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></select>
+      <label class="sub" style="margin:0">Title <input id="r_tmin" type="number" class="num"> to <input id="r_tmax" type="number" class="num"> chars</label>
+      <label class="sub" style="margin:0">Meta <input id="r_mmin" type="number" class="num"> to <input id="r_mmax" type="number" class="num"> chars</label>
+      <label class="sub" style="margin:0">Image alt at least <input id="r_alt" type="number" class="num"> %</label>
+    </div>
+    <div class="row" style="align-items:center">
+      <label class="sub" style="margin:0"><input type="checkbox" id="r_h1"> exactly one H1</label>
+      <label class="sub" style="margin:0"><input type="checkbox" id="r_can"> canonical URL</label>
+      <label class="sub" style="margin:0"><input type="checkbox" id="r_idx"> indexable</label>
+      <label class="sub" style="margin:0"><input type="checkbox" id="r_sch"> JSON-LD schema</label>
+      <input id="r_kw" placeholder="required keywords (comma separated, optional)" style="flex:1;min-width:220px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
+    </div>
+    <div class="row" style="align-items:center">
+      <label class="sub" style="margin:0">Spend limit $ <input id="r_lim" type="number" class="num" style="width:90px"> (0 = none)</label>
+      <button id="rbtn" onclick="saveStd()">Save standard</button><span id="rmsg" class="sub" style="margin:0"></span>
+    </div></div>
   <div class="card"><h3>Deliverables (latest first)</h3>
     <table><thead><tr><th>Customer</th><th>Page</th><th>Standard</th><th>Checks passed</th><th>Result</th><th>Billed</th><th></th></tr></thead><tbody id="labels"></tbody></table></div>
   <div class="card"><h3>Stripe webhook events</h3><div id="events" class="sub"></div>
@@ -83,6 +103,23 @@ function renderSteps(s){
 
 const $=s=>document.querySelector(s);
 const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
+async function portal(key){try{const r=await api('/api/portal',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
+let _std=null;
+function fillStd(s){
+  const sel=$('#scust'),opts=s.customers.map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join('');
+  if(sel.dataset.sig!==opts){const cur=sel.value;sel.innerHTML=opts;sel.dataset.sig=opts;if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;else if(s.me)sel.value=s.me.key;_std=null}
+  if(_std===sel.value)return;
+  const c=s.customers.find(x=>x.key===sel.value);if(!c)return;_std=sel.value;const r=c.rules;
+  $('#r_tmin').value=r.titleMin;$('#r_tmax').value=r.titleMax;$('#r_mmin').value=r.metaMin;$('#r_mmax').value=r.metaMax;$('#r_alt').value=r.altPct;
+  $('#r_h1').checked=r.singleH1;$('#r_can').checked=r.requireCanonical;$('#r_idx').checked=r.requireIndexable;$('#r_sch').checked=r.requireSchema;
+  $('#r_kw').value=r.keywords||'';$('#r_lim').value=(c.spend_limit_cents||0)/100;
+}
+async function saveStd(){
+  try{const r=await api('/api/rules',{customerKey:$('#scust').value,spendLimitUsd:$('#r_lim').value,rules:{
+    titleMin:$('#r_tmin').value,titleMax:$('#r_tmax').value,metaMin:$('#r_mmin').value,metaMax:$('#r_mmax').value,altPct:$('#r_alt').value,
+    singleH1:$('#r_h1').checked,requireCanonical:$('#r_can').checked,requireIndexable:$('#r_idx').checked,requireSchema:$('#r_sch').checked,keywords:$('#r_kw').value}});
+    _std=null;$('#rmsg').textContent='Saved. New checks use this standard.';setTimeout(()=>$('#rmsg').textContent='',4000);load()}catch(e){$('#rmsg').textContent=e.message}
+}
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
 async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
 async function run(key,size){try{const r=await api('/api/batch',{customerKey:key,size});toast(`${r.passed} verified and metered, ${r.failed} rejected and not billed`+(r.stopped?'. Stopped early: wallet ran out':''));load()}catch(e){toast(e.message)}}
@@ -103,6 +140,7 @@ async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
   const s=await api('/api/state');
   renderSteps(s);
+  fillStd(s);
   $('#resetbtn').style.display=s.operator||s.mode==='mock'?'':'none';
   const m=$('#mode');m.textContent=s.mode==='mock'?'Mock Stripe (offline)':'Stripe test environment';m.className='pill'+(s.mode!=='mock'?' live':'');
   $('#auth').innerHTML=s.me?`<span class="sub">Signed in as ${esc(s.me.email)}</span> <button class="ghost small" onclick="logout()">Sign out</button>`:(s.operator?`<span class="sub">Operator</span> <button class="ghost small" onclick="logout()">Sign out</button>`:`<span class="sub">Guest</span> <button class="ghost small" onclick="logout()">Exit demo</button> <a href="/signup.html" style="color:var(--acc);margin-left:6px">Sign up / Log in</a>`);
@@ -110,7 +148,7 @@ async function load(){
   if(sel.dataset.sig!==opts){sel.innerHTML=opts;sel.dataset.sig=opts;if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;else if(s.me)sel.value=s.me.key}
   $('#customers').innerHTML=s.customers.map(c=>`
    <div class="card ${c.losing_money?'loss':''}">
-    <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''}</h2>
+    <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''} ${c.low_wallet?'<span class="pill" style="color:#ffb454;border-color:#ffb454">Low balance</span>':''}</h2>
     <div class="sub">Pays ${usd(c.price_cents)} per approved deliverable</div>
     <div class="kv">
      <span>Approved deliverables (metered)</span><span>${c.verified}</span>
@@ -120,11 +158,13 @@ async function load(){
      <span>Delivery cost (illustrative)</span><span>${usd(c.cost_cents)}</span>
      <span>Margin</span><span class="${c.losing_money?'flag':'good'}">${usd(c.margin_cents)} ${c.losing_money?' LOSING MONEY':''}</span>
      ${c.prepaid?`<span>Prepaid wallet</span><span class="${c.wallet_cents<c.price_cents?'flag':'good'}">${usd(c.wallet_cents)}${c.wallet_cents<c.price_cents?' EMPTY - work paused':''}</span>`:''}
+     ${c.spend_limit_cents>0?`<span>Spend limit</span><span class="${c.net_billed_cents+c.price_cents>c.spend_limit_cents?'flag':''}">${usd(c.net_billed_cents)} of ${usd(c.spend_limit_cents)}</span>`:''}
      <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}</span>
     </div>
     ${c.invoice&&c.invoice.error?`<div class="sub" style="margin-top:8px">${c.invoice.error}</div>`:''}
     <div class="row"><button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button>
      <button class="ghost" onclick="location.href='/statement.html?c=${c.key}'">View statement</button>
+     <button class="ghost" onclick="portal('${c.key}')">Manage billing</button>
      <button class="ghost" onclick="topup('${c.key}',10000)">Top up $100</button>
      <button class="ghost" onclick="topup('${c.key}',50000)">Top up $500</button></div>
    </div>`).join('');
@@ -134,6 +174,6 @@ async function load(){
    <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Verify a deliverable above to start.</td></tr>';}
   $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
 }
-const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');if(q.get('welcome'))toast('Welcome! Your workspace is ready. Verify a deliverable above to start.');
+const q=new URLSearchParams(location.search);if(q.get('topup'))toast('Payment received. The wallet updates when the webhook arrives.');if(q.get('paid'))toast('Subscription started.');if(q.get('portal'))toast(q.get('portal')==='mock'?'Billing portal (offline preview). With real Stripe this opens the Stripe-hosted page.':'Back from the Stripe billing portal.');if(q.get('welcome'))toast('Welcome! Your workspace is ready. Verify a deliverable above to start.');
 load();setInterval(load,4000);
 </script></body></html>

@@ -5,7 +5,7 @@ const path = require('path');
 const { db, reset } = require('./lib/db');
 const { GOLD, labelItem, judge } = require('./lib/engine');
 const sp = require('./lib/stripe');
-const { verifyUrl } = require('./lib/verify');
+const { verifyUrl, normalizeRules } = require('./lib/verify');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -26,6 +26,22 @@ const opToken = () => process.env.OPERATOR_PASSWORD ? crypto.createHash('sha256'
 const isOperator = (req) => { const t = opToken(); return !!t && cookies(req).om_op === t; };
 // Illustrative cost to deliver one SEO deliverable (AI plus human review time), used for the margin view.
 const DELIVERY_COST_CENTS = 1500;
+// Net billed amount so far (approved pages times price, minus credits).
+const netBilled = (c) => {
+  const n = db.prepare('SELECT COUNT(*) n FROM labels WHERE customer_key=? AND billed=1').get(c.key).n;
+  const cr = db.prepare('SELECT COALESCE(SUM(cents),0) s FROM credit_grants WHERE customer_key=?').get(c.key).s;
+  return Math.max(0, n * c.price_cents - cr);
+};
+// Low balance alert: when a prepaid wallet can pay for fewer than 2 more deliverables, log one alert event until the next top-up.
+function checkLowWallet(key) {
+  const c = getCustomer(key);
+  if (!c || !c.prepaid || c.low_alert) return;
+  if (c.wallet_cents < 2 * c.price_cents) {
+    db.prepare('UPDATE customers SET low_alert=1 WHERE key=?').run(key);
+    db.prepare('INSERT OR IGNORE INTO events(id,type,summary,received_at) VALUES (?,?,?,?)')
+      .run(`alert-${key}-${Date.now()}`, 'alert.wallet_low', `Low wallet alert for ${c.name}: ${usdc(c.wallet_cents)} left (${Math.floor(c.wallet_cents / c.price_cents)} deliverable(s) of work)`, new Date().toISOString());
+  }
+}
 const usdc = (c) => '$' + (c / 100).toFixed(2);
 
 // ---- Webhook handling: verified, de-duplicated, and it changes what the app shows ----
@@ -65,7 +81,7 @@ function handleEvent(evt) {
 }
 function applyTopup({ key, cents, session }) {
   const c = getCustomer(key);
-  db.prepare('UPDATE customers SET wallet_cents = wallet_cents + ?, prepaid = 1 WHERE key=?').run(cents, key);
+  db.prepare('UPDATE customers SET wallet_cents = wallet_cents + ?, prepaid = 1, low_alert = 0 WHERE key=?').run(cents, key);
   sp.createTopupGrant(c, cents, session)
     .then((gid) => db.prepare('INSERT OR IGNORE INTO wallet_topups(id,customer_key,cents,grant_id,created_at) VALUES (?,?,?,?,?)')
       .run(session, key, cents, gid, new Date().toISOString()))
@@ -156,9 +172,16 @@ app.post('/api/deliverable', async (req, res) => {
     }
     const spent = db.prepare('SELECT COALESCE(SUM(cost_cents),0) s FROM labels WHERE customer_key=?').get(c.key).s;
     if (spent + DELIVERY_COST_CENTS > c.cost_cap_cents) return res.status(402).json({ error: `Budget guard: cost cap reached for ${c.name}.` });
+    if (c.spend_limit_cents > 0) {
+      const billedNow = netBilled(c);
+      if (billedNow + c.price_cents > c.spend_limit_cents) {
+        return res.status(402).json({ error: `Spend limit reached for ${c.name}: ${usdc(billedNow)} of ${usdc(c.spend_limit_cents)} used. Raise the limit in "Agreed standard and spend limit" to continue.` });
+      }
+    }
 
+    const rules = normalizeRules(c.rules ? JSON.parse(c.rules) : null);
     let r;
-    try { r = await verifyUrl(url, keyword); } catch (e) { return res.status(400).json({ error: e.message }); }
+    try { r = await verifyUrl(url, keyword, rules); } catch (e) { return res.status(400).json({ error: e.message }); }
 
     const n = db.prepare('SELECT COUNT(*) n FROM labels WHERE customer_key=?').get(c.key).n;
     const id = `${c.key}-${RUN_TAG}-d${n}`;
@@ -168,10 +191,11 @@ app.post('/api/deliverable', async (req, res) => {
       if (c.prepaid) db.prepare('UPDATE customers SET wallet_cents = wallet_cents - ? WHERE key=?').run(c.price_cents, c.key);
       billed = 1;
     }
-    db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at,evidence,keyword)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    db.prepare(`INSERT INTO labels(id,customer_key,batch_id,item_id,text,gold,label,verdict,cost_cents,billed,created_at,evidence,keyword,rules)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, c.key, 'deliverable', 0, r.url, 'all checks pass', `${r.score} checks`, r.passed ? 'pass' : 'fail', DELIVERY_COST_CENTS, billed,
-        new Date().toISOString(), JSON.stringify(r.checks), keyword);
+        new Date().toISOString(), JSON.stringify(r.checks), keyword, JSON.stringify(rules));
+    if (billed) checkLowWallet(c.key);
     let stripeProof = null;
     if (billed) {
       let upcoming = null;
@@ -195,7 +219,7 @@ app.post('/api/dispute', async (req, res) => {
     let reason = null;
     if (l.batch_id === 'deliverable') {
       try {
-        const r = await verifyUrl(l.text, l.keyword || '');
+        const r = await verifyUrl(l.text, l.keyword || '', l.rules ? JSON.parse(l.rules) : (c.rules ? JSON.parse(c.rules) : null));
         if (r.passed) {
           return res.status(409).json({ error: `Dispute rejected: re-checked just now and the page still passes all ${r.checks.length} agreed checks.`, checks: r.checks });
         }
@@ -281,6 +305,33 @@ app.get('/api/statement', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Who may change a workspace: its own client, the operator, or (for the two shared demo accounts) a guest.
+const canManage = (c, req) => isOperator(req) || (currentUser(req) && currentUser(req).key === c.key) || (!c.token && cookies(req).om_guest === '1');
+
+// The client's agreed standard (check rules) and optional spend limit.
+app.post('/api/rules', (req, res) => {
+  try {
+    const c = getCustomer(String((req.body || {}).customerKey || ''));
+    if (!c) return res.status(404).json({ error: 'Unknown customer' });
+    if (!canManage(c, req)) return res.status(403).json({ error: 'You can only change your own standard.' });
+    const rules = normalizeRules((req.body || {}).rules);
+    const limitUsd = Number((req.body || {}).spendLimitUsd || 0);
+    if (!Number.isFinite(limitUsd) || limitUsd < 0 || limitUsd > 100000) return res.status(400).json({ error: 'Spend limit must be between $0 and $100,000 (0 means no limit).' });
+    db.prepare('UPDATE customers SET rules=?, spend_limit_cents=? WHERE key=?').run(JSON.stringify(rules), Math.round(limitUsd * 100), c.key);
+    res.json({ ok: true, rules, spend_limit_cents: Math.round(limitUsd * 100) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Stripe billing portal: the client manages cards and sees invoices on a Stripe-hosted page.
+app.post('/api/portal', async (req, res) => {
+  try {
+    const c = getCustomer(String((req.body || {}).customerKey || ''));
+    if (!c) return res.status(404).json({ error: 'Unknown customer' });
+    if (!canManage(c, req)) return res.status(403).json({ error: 'You can only open your own billing page.' });
+    res.json({ url: await sp.createPortalSession(c, baseUrl) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 app.post('/api/topup', async (req, res) => {
   try {
     const c = getCustomer(req.body.customerKey);
@@ -331,7 +382,9 @@ app.get('/api/state', async (req, res) => {
       const revenue = verified * c.price_cents - credits;
       let invoice = null;
       try { invoice = await sp.upcomingInvoice(c); } catch (e) { invoice = { error: e.message }; }
-      out.push({ wallet_cents: +(c.wallet_cents || 0).toFixed(2), prepaid: !!c.prepaid, key: c.key, name: c.name, country: c.country, price_cents: c.price_cents, active: !!c.active,
+      out.push({ wallet_cents: +(c.wallet_cents || 0).toFixed(2), prepaid: !!c.prepaid,
+        low_wallet: !!c.prepaid && c.wallet_cents < 2 * c.price_cents, spend_limit_cents: c.spend_limit_cents || 0, net_billed_cents: netBilled(c),
+        rules: normalizeRules(c.rules ? JSON.parse(c.rules) : null), key: c.key, name: c.name, country: c.country, price_cents: c.price_cents, active: !!c.active,
         verified, rejected, cost_cents: +cost.toFixed(2), credits_cents: credits,
         revenue_cents: +revenue.toFixed(2), margin_cents: +(revenue - cost).toFixed(2),
         losing_money: revenue - cost < 0 && (verified + rejected) > 0, invoice });
