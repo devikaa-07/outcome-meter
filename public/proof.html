@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outcome Meter - proof of delivery</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
+main{max-width:820px;margin:30px auto;padding:0 20px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px}.sub{color:var(--mut);font-size:12.5px}
+.pass{color:var(--ok)}.fail{color:var(--bad)}code{font-size:12px;word-break:break-all;color:#c9cdf9}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:13px}.kv>span:nth-child(odd){color:var(--mut)}
+button,a.btn{background:var(--acc);border:0;color:#fff;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer;text-decoration:none}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;border:1px solid;font-size:12px}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--bad);border-color:var(--bad)}
+@media print{body{background:#fff;color:#000}.card{background:#fff;border-color:#ccc}.no-print{display:none}.sub{color:#555}}
+</style></head><body><main>
+<div class="card" id="head">Loading...</div>
+<div class="card"><h2>What was checked, and what was found</h2><div id="checks"></div></div>
+<div class="card"><h2>Evidence fingerprint</h2>
+ <div class="sub" style="margin-bottom:8px">The evidence record below is stored with a SHA-256 fingerprint taken when the page was checked. This page recomputes the fingerprint in your browser and compares it with the stored one.</div>
+ <div class="kv"><span>Stored fingerprint</span><span><code id="h1"></code></span><span>Recomputed here</span><span><code id="h2"></code></span><span>Result</span><span id="hm"></span></div>
+ <details style="margin-top:10px"><summary class="sub">Show the exact evidence record</summary><pre id="payload" style="white-space:pre-wrap;word-break:break-all;font-size:11px"></pre></details>
+ <div class="sub" style="margin-top:8px">The fingerprint shows the record was not edited after the check. It does not prove the page looked this way to anyone else, which is why you can re-check it live below.</div></div>
+<div class="card no-print"><h2>Check the page again, right now</h2>
+ <div class="sub" style="margin-bottom:8px">Runs the same rules against the live page. This never bills anyone and changes nothing.</div>
+ <button id="rb" onclick="recheck()">Re-check this page now</button><div id="rr" style="margin-top:12px"></div></div>
+<div class="no-print"><button onclick="window.print()">Print or save as PDF</button></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ev=cs=>cs.map(c=>`<div style="margin:3px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span>${c.fix?`<div class="sub">Fix: ${esc(c.fix)}</div>`:''}</div>`).join('');
+const tk=new URLSearchParams(location.search).get('t')||'';
+async function recheck(){const b=$('#rb');b.disabled=true;b.textContent='Checking...';$('#rr').innerHTML='';
+  try{const r=await fetch('/api/proof/'+encodeURIComponent(tk)+'/recheck',{method:'POST'});const j=await r.json();if(!r.ok)throw new Error(j.error||'Failed');
+   $('#rr').innerHTML=`<div class="${j.passed?'pass':'fail'}"><b>${j.passed?'Still passes every check.':'Now fails '+(j.checks.filter(c=>!c.pass).length)+' check(s).'}</b> <span class="sub">Checked ${esc(j.checkedAt.slice(0,19).replace('T',' '))} UTC</span></div>`+ev(j.checks)}
+  catch(e){$('#rr').innerHTML=`<div class="fail">${esc(e.message)}</div>`}
+  b.disabled=false;b.textContent='Re-check this page now'}
+(async()=>{
+ const r=await fetch('/api/proof/'+encodeURIComponent(tk));const d=await r.json();
+ if(!r.ok){$('#head').innerHTML='<b>'+esc(d.error||'Proof not found.')+'</b>';$('#checks').innerHTML='';return}
+ const st=d.disputed?'<span class="badge bad">Credited after dispute</span>':d.billed?'<span class="badge ok">Approved and billed</span>':'<span class="badge bad">Not billed</span>';
+ $('#head').innerHTML=`<h1>Proof of delivery ${st}</h1><div class="sub">Issued by Outcome Meter for ${esc(d.client)}</div>
+  <div class="kv" style="margin-top:12px"><span>Page</span><span>${esc(d.url)}</span><span>Checked at</span><span>${esc(d.checkedAt.slice(0,19).replace('T',' '))} UTC</span>
+  <span>Price</span><span>${d.tiered?'Volume pricing per approved deliverable':({usd:'$',eur:'\u20ac',gbp:'\u00a3'}[d.cur]||'$')+(d.price_cents/100).toFixed(2)+' per approved deliverable'}</span>
+  ${d.meterEventId?`<span>Stripe meter event</span><span><code>${esc(d.eventName)}</code> id <code>${esc(d.meterEventId)}</code></span>`:''}</div>`;
+ $('#checks').innerHTML=ev(d.checks);
+ $('#payload').textContent=d.payload;$('#h1').textContent=d.hash;
+ const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(d.payload));
+ const hex=[...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0')).join('');
+ $('#h2').textContent=hex;$('#hm').innerHTML=hex===d.hash?'<span class="pass"><b>Match. The record is unchanged.</b></span>':'<span class="fail"><b>No match.</b></span>';
+})();
+</script></body></html>

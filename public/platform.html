@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meterbox - the billing layer for the agent economy</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--acc:#7c6cf6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,Segoe UI,Inter,sans-serif}
+main{max-width:1050px;margin:auto;padding:48px 24px}
+h1{font-size:38px;line-height:1.15;margin:0 0 12px}h1 em{font-style:normal;color:var(--acc)}
+.lead{color:var(--mut);font-size:17px;max-width:720px;margin:0 0 36px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;display:flex;flex-direction:column}
+.card h2{margin:0 0 4px;font-size:20px}.tag{color:var(--ok);font-size:12px;letter-spacing:.04em;text-transform:uppercase;margin-bottom:8px}
+.card p{color:var(--mut);margin:6px 0 14px;flex:1}.card .k{color:var(--txt);font-size:13px;margin-bottom:14px}
+a.btn{display:inline-block;background:var(--acc);color:#fff;text-decoration:none;border-radius:8px;padding:9px 14px;text-align:center}
+a.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+.shift{margin:36px 0;padding:18px 20px;border:1px solid var(--line);border-radius:14px;background:#11131b}
+.shift b{color:var(--ok)}.foot{color:var(--mut);font-size:12.5px;margin-top:28px}
+</style></head><body><main>
+<h1>Software used to be billed by the seat.<br>AI work needs to be billed by <em>what it does</em>.</h1>
+<p class="lead">Meterbox is one idea in three products: Stripe meters that tick only when something real happens. The work was verified, the spend was within budget, or a publisher's content was actually used.</p>
+<div class="grid">
+ <div class="card"><div class="tag">Meter 1 - outcomes</div><h2>Outcome Meter</h2><p>Bill an AI agency only for pages that pass the client's own checks. Fail means no charge. A page that breaks later earns the client an automatic credit.</p><div class="k">Real case: a $1,200 flat SEO retainer becomes about $100 per approved page.</div><a class="btn" id="l1" href="#">Open the live product</a></div>
+ <div class="card"><div class="tag">Meter 2 - spend</div><h2>Spendgate</h2><p>A spend firewall for AI agents. Budgets, loop detection and a prepaid wallet in front of every model call. A runaway agent is stopped, and the dollars it would have burned are counted.</p><div class="k">Every allowed call is a Stripe meter event.</div><a class="btn" id="l2" href="#">Open the live product</a></div>
+ <div class="card"><div class="tag">Meter 3 - citations</div><h2>Citepay</h2><p>Publishers answer AI crawlers with HTTP 402 and a price. The answer engine pays per fetch and the publisher earns each time its work is used.</p><div class="k">Buyer billing is real Stripe. Publisher payouts would use Connect.</div><a class="btn" id="l3" href="#">Open the live product</a></div>
+</div>
+<div class="shift"><b>One billing primitive, three markets.</b> Each product is the same Stripe pattern: a meter, a prepaid wallet built from credits, Checkout for top-ups, and an invoice that matches reality. Pricing follows value instead of seats.</div>
+<div class="foot">Built for the Stripe x The Product Folks Make it Count buildathon. Everything runs on a Stripe sandbox with test cards only. Demo content is fictional.</div>
+</main>
+<script>
+// Edit these three addresses if your services have different URLs.
+const OUTCOME='https://outcome-meter.onrender.com';
+const SECOND=new URLSearchParams(location.search).get('second')||'';   // e.g. https://spendgate-xyz.onrender.com
+document.getElementById('l1').href=OUTCOME;
+document.getElementById('l2').href=SECOND?SECOND+'/':'#';
+document.getElementById('l3').href=SECOND?SECOND+'/citepay.html':'#';
+if(!SECOND){for(const id of ['l2','l3']){const a=document.getElementById(id);a.className='btn ghost';a.textContent='Set ?second=<your second service URL>'}}
+</script></body></html>

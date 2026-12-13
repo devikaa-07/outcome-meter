@@ -19,7 +19,7 @@ Demo vertical: an Indian AI data-labelling team billing AI labs abroad (US, UK) 
 ## Run against the Stripe test environment
 1. Copy `.env.example` to `.env`. Put the TEST secret key from the account assigned by the organizers in it. Never commit `.env`.
 2. `npm run setup`     creates the meter, price, two test customers (with a test clock) and subscriptions.
-3. `stripe login`, then `npm run webhooks`; copy the printed `whsec_` into `.env`.
+3. `stripe login`, then `npm run webhooks` (forwards the events the app handles); copy the printed `whsec_` into `.env`.
 4. `npm start`
 5. Demo the invoice: run batches, then `npm run advance` (fast-forwards the test clock 32 days) and check Invoices in the Stripe dashboard.
 

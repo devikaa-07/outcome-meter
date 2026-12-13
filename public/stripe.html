@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How Outcome Meter uses Stripe</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6;--warn:#ffb454}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,Segoe UI,Inter,sans-serif}
+main{max-width:1050px;margin:auto;padding:32px 24px}h1{margin:0 0 6px;font-size:26px}.sub{color:var(--mut);margin:0 0 20px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}th{color:var(--mut);font-weight:500}
+.s{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid;white-space:nowrap}
+.live{color:var(--ok);border-color:var(--ok)}.off{color:var(--warn);border-color:var(--warn)}.no{color:var(--bad);border-color:var(--bad)}
+code{background:#0d0f14;padding:1px 6px;border-radius:5px;font-size:12px}a{color:var(--acc)}
+</style></head><body><main>
+<h1>How Outcome Meter uses Stripe</h1>
+<p class="sub">Every row is something the app does with Stripe, where you can see it, and whether it has really been run. <span id="mode"></span> <a href="/">Back to the app</a></p>
+<table><thead><tr><th>Stripe feature</th><th>What it does here</th><th>Where to see it</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table>
+<p class="sub" style="margin-top:14px">Status key: "live-tested" ran against the Stripe sandbox. "offline only" ran against a mock in tests. "off by default" exists behind a switch and has not been run on real Stripe. "not built" is not in the app.</p>
+</main>
+<script>
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const T={live:['live-tested','live'],off:['offline only','off'],flag:['off by default','off'],no:['not built','no']};
+(async()=>{
+ let m={};try{const r=await fetch('/api/stripe-map');m=await r.json();if(!r.ok){location.href='/guest';return}}catch(e){}
+ document.getElementById('mode').textContent=m.mode==='stripe-test'?'Running against the Stripe sandbox.':'Running against the offline mock.';
+ const id=(x)=>x?` <code>${esc(x)}</code>`:'';
+ const R=[
+ ['Billing meter',`One meter counts approved deliverables${id(m.meterId)}, event name${id(m.meterEvent)}.`,'Stripe: Billing, Meters','live'],
+ ['Meter events with idempotency','Each approved page sends one event with a unique identifier, so a retry can never bill twice.','Dashboard, "Stripe:" line after billing','live'],
+ ['Metered prices','$100 per unit, billed in arrears on the usage.'+id((m.prices||[])[0]),'Stripe: Product catalog','live'],
+ ['Subscriptions through Checkout','A new client signs up and subscribes with a test card.','Sign-up page, then Stripe Checkout','live'],
+ ['Customers with name and address','Required for export payments from an Indian account.','Sign-up form','live'],
+ ['Test clocks',"Demo customers sit on a frozen clock so usage lands on a real invoice."+id(m.testClockId),'Stripe: Billing, Test clocks','live'],
+ ['Invoice preview','The upcoming invoice is read live from Stripe, with a short lag.','Tile on each client card','live'],
+ ['Credit grants, promotional','An upheld dispute or a watchdog failure issues a credit instead of a refund.','Dispute button; Stripe: Billing, Credits','off'],
+ ['Credit grants, paid (prepaid wallet)','A top-up becomes a paid credit grant that offsets usage invoices.','Top up button','live'],
+ ['Checkout in payment mode','Wallet top-ups of $0.50 to $500.','Top up button','live'],
+ ['Customer portal','Clients update cards and see invoices on Stripe\'s hosted page.','Manage billing button','live'],
+ ['Webhooks','Signature-verified and de-duplicated by event id; top-ups change the wallet.','Stripe events list on the dashboard','live'],
+ ['Failed-payment handling','invoice.payment_failed pauses billing new pages for that client, invoice.paid resumes it. Free checks keep working.','Payment failed chip on the client card','off'],
+ ['Real Stripe invoices on the statement','Hosted invoice and PDF links read from Stripe.','View statement','off'],
+ ['Multi-currency prices','Pounds and euros for UK and EU sign-ups.','Switch: ENABLE_CURRENCIES=1','flag'],
+ ['Volume (graduated) tiers','$100, then $85, then $70 per page.','Switch: setup with SETUP_TIERS=1','flag'],
+ ['Stripe Tax','Automatic tax on Checkout, with a fallback if Stripe refuses.','Switch: ENABLE_TAX=1','flag'],
+ ['Billing alerts / Connect payouts / Payment Links','Low-balance and spend limits are enforced by the app, not by Stripe alerts. No payouts or payment links.','-','no']];
+ document.getElementById('rows').innerHTML=R.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${r[1]}</td><td>${esc(r[2])}</td><td><span class="s ${T[r[3]][1]}">${T[r[3]][0]}</span></td></tr>`).join('');
+})();
+</script></body></html>

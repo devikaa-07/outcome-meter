@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Citepay - pay publishers when AI uses their work</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--txt:#e8eaf0;--mut:#8b91a3;--ok:#3ecf8e;--bad:#ff6b6b;--acc:#7c6cf6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Inter,sans-serif}
+header{padding:20px 28px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:18px;margin:0}h1 small{color:var(--mut);font-weight:400;margin-left:8px}
+.pill{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.pill.live{color:var(--ok);border-color:var(--ok)}
+main{padding:24px 28px;display:grid;gap:20px;max-width:1200px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card.loss{border-color:var(--bad)}
+.card h2{margin:0 0 2px;font-size:16px}.sub{color:var(--mut);font-size:12px;margin-bottom:12px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mut)}
+.flag{color:var(--bad);font-weight:600}.good{color:var(--ok);font-weight:600}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+button.small{padding:3px 8px;font-size:12px}button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:500}.pass{color:var(--ok)}.fail{color:var(--bad)}
+h3{margin:0 0 10px;font-size:14px}
+#toast{position:fixed;bottom:20px;right:20px;background:#222736;border:1px solid var(--line);padding:10px 14px;border-radius:8px;display:none;max-width:380px}
+
+.steps{display:flex;gap:0;margin:2px 0 14px;flex-wrap:wrap}
+.step{flex:1;min-width:120px;position:relative;padding:0 6px 0 0}
+.step .bar{height:4px;border-radius:4px;background:var(--line);margin-bottom:8px}
+.step.done .bar{background:var(--ok)}.step.now .bar{background:var(--acc)}
+.step .t{font-size:12.5px;color:var(--mut)}.step.done .t{color:var(--txt)}.step.now .t{color:var(--txt);font-weight:600}
+.step .n{display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:50%;border:1px solid var(--line);font-size:11px;margin-right:6px}
+.step.done .n{background:var(--ok);border-color:var(--ok);color:#06251a}.step.now .n{border-color:var(--acc);color:var(--acc)}
+.hint{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#11131b;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.num{width:64px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px;font:inherit}
+.flowline{color:var(--mut);font-size:12.5px}
+
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.tile .v{font-size:26px;font-weight:700;margin:2px 0}.tile .l{color:var(--mut);font-size:12px}
+.meter{height:8px;border-radius:6px;background:var(--line);overflow:hidden;min-width:120px}.meter i{display:block;height:100%;background:var(--ok)}
+.meter.warn i{background:#ffb454}.meter.hot i{background:var(--bad)}
+.tag{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.tag.bad{color:var(--bad);border-color:var(--bad)}.tag.ok{color:var(--ok);border-color:var(--ok)}
+input.t{background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+.feed td{font-size:12px}
+pre{white-space:pre-wrap;word-break:break-all;background:#0d0f14;padding:10px;border-radius:8px;font-size:12px}
+</style></head><body>
+<header>
+  <h1>Citepay<small>Pay publishers every time an AI answer uses their work</small></h1>
+  <div><span id="auth"></span> <span id="mode" class="pill"></span> <button id="resetbtn" class="ghost small" style="display:none" onclick="resetAll()">Reset demo</button></div>
+</header>
+<main>
+ <div class="card"><div class="row" style="margin:0;align-items:center"><b id="cname"></b><select id="csel" class="t" onchange="CK=this.value;load()"></select><span class="sub" style="margin:0">You are the AI answer engine. Publishers answer HTTP 402 Payment Required with a price. Each paid fetch is a Stripe meter event on your invoice and an earning for the publisher.</span></div></div>
+ <div class="tiles" id="tiles"></div>
+ <div class="card"><h3>Ask the answer engine</h3>
+  <div class="row" style="margin:0"><input class="t" id="q" style="flex:1;min-width:260px" placeholder="Ask anything the publishers cover..." maxlength="200"><button id="askbtn" onclick="ask()">Ask and pay publishers</button></div>
+  <div class="row" id="samples" style="margin-top:8px"></div>
+  <div id="flow" style="margin-top:12px"></div></div>
+ <div class="card"><h3>Publishers (what they earn from AI)</h3><div id="pubs"></div>
+  <div class="sub" style="margin-top:8px">Earnings here are a ledger. Paying them out across countries and currencies would use Stripe Connect, which is not built yet. Articles are fictional demo content.</div></div>
+ <div class="card"><h3>For any AI crawler (real HTTP 402)</h3><div class="sub">Without a key, a publisher URL answers 402 with its price. With your key it charges your meter and serves the content.</div>
+  <div class="row" style="margin:0"><button class="ghost" onclick="makeKey()">Create API key for this client</button></div><pre id="keybox" style="display:none"></pre></div>
+</main><div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
+const cents=c=>c+'\u00a2';
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||'Request failed');return j}
+let CK='',S=null,busy=false;
+const SAMPLES=['Why does cold brew taste smoother?','Does afternoon coffee hurt my sleep?','What is usage-based billing?','How long should a title tag be?','How do freelancers get paid on time?'];
+$('#samples').innerHTML=SAMPLES.map(s=>`<button class="ghost small" onclick="$('#q').value=this.textContent;ask()">${esc(s)}</button>`).join('');
+async function logout(){await api('/api/logout',{});location.href='/signup.html'}
+async function resetAll(){await api('/api/reset',{});$('#flow').innerHTML='';load()}
+async function load(){
+ try{S=await api('/api/cp/state'+(CK?'?customerKey='+encodeURIComponent(CK):''))}catch(e){if(/Not signed/.test(e.message))location.href='/signup.html';return}
+ CK=S.customer.key;render()}
+function render(){
+ const c=S.customer,t=S.totals,inv=S.invoice&&!S.invoice.error?usd(S.invoice.total_cents):'n/a',demo=S.operator||!S.me;
+ $('#mode').textContent=S.mode==='mock'?'Mock Stripe (offline)':'Stripe test environment';$('#mode').className='pill'+(S.mode!=='mock'?' live':'');
+ $('#resetbtn').style.display=S.operator||S.mode==='mock'?'':'none';
+ $('#auth').innerHTML=S.me?`<span class="sub">Signed in as ${esc(S.me.email)}</span> <button class="ghost small" onclick="logout()">Sign out</button>`:(S.operator?`<span class="sub">Operator</span> <button class="ghost small" onclick="logout()">Sign out</button>`:`<span class="sub">Guest</span> <button class="ghost small" onclick="logout()">Exit demo</button> <a href="/signup.html" style="color:var(--acc);margin-left:6px">Sign up / Log in</a>`);
+ const sel=$('#csel');const sig=S.customers.map(x=>x.key+x.name).join();if(sel.dataset.sig!==sig){sel.innerHTML=S.customers.map(x=>`<option value="${x.key}">${esc(x.name)}</option>`).join('');sel.dataset.sig=sig}
+ sel.value=c.key;sel.style.display=S.customers.length>1?'':'none';$('#cname').textContent=S.customers.length>1?'Answer engine:':c.name;
+ $('#tiles').innerHTML=`
+  <div class="tile"><div class="l">Paid to publishers by this engine</div><div class="v good">${usd(t.spent_cents)}</div><div class="l">${t.fetches} paid fetches</div></div>
+  <div class="tile"><div class="l">Prepaid wallet</div><div class="v ${c.prepaid&&c.wallet_cents<20?'flag':''}">${c.prepaid?usd(c.wallet_cents):'not funded'}</div>
+   <div class="row" style="margin-top:6px"><button class="ghost small" onclick="topup(500)">Top up $5</button><button class="ghost small" onclick="topup(2000)">$20</button></div></div>
+  <div class="tile"><div class="l">Upcoming Stripe invoice</div><div class="v">${inv}</div><div class="l">${S.mode==='mock'?'offline preview':'from Stripe, can lag a few minutes'}</div>
+   <div class="row" style="margin-top:6px"><button class="ghost small" onclick="portal()">Manage billing</button></div></div>`;
+ $('#pubs').innerHTML=`<table><thead><tr><th>Publisher</th><th>Price per AI fetch</th><th>Fetches</th><th>Earned</th><th>AI access</th></tr></thead><tbody>`+S.publishers.map(p=>`<tr><td><b>${esc(p.name)}</b><div class="sub" style="margin:0">${esc(p.domain)}</div></td>
+  <td>${demo?`<input class="t" type="number" min="1" max="100" value="${p.price_cents}" style="width:60px;padding:3px 6px" onchange="setPrice('${p.id}',this.value)"> cents`:cents(p.price_cents)}</td><td>${p.fetches}</td><td class="good">${usd(p.earned_cents)}</td>
+  <td>${demo?`<button class="ghost small" onclick="setBlock('${p.id}',${p.blocked?0:1})">${p.blocked?'Blocked - allow':'Allowed - block'}</button>`:(p.blocked?'<span class="tag bad">blocked</span>':'<span class="tag ok">allowed</span>')}</td></tr>`).join('')+'</tbody></table>';
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function ask(){
+ if(busy)return;const q=$('#q').value.trim();if(q.length<3)return toast('Type a question.');busy=true;$('#askbtn').disabled=true;
+ const f=$('#flow');f.innerHTML='<div class="sub">Searching the publisher network...</div>';
+ try{const r=await api('/api/cp/ask',{customerKey:CK,question:q});
+  let h=`<div class="sub">Found ${r.steps.length} publisher${r.steps.length===1?'':'s'} covering this.</div>`;f.innerHTML=h;
+  for(const s of r.steps){await sleep(500);h+=`<div style="margin:4px 0">GET ${esc(s.domain)} &rarr; <span class="fail">402 Payment Required (${cents(s.price_cents)})</span></div>`;f.innerHTML=h;await sleep(450);h+=`<div style="margin:0 0 6px 22px">${s.paid?'<span class="pass">Paid via Stripe meter. 200 OK.</span>':'<span class="fail">'+esc(s.note)+'</span>'}</div>`;f.innerHTML=h}
+  await sleep(400);h+=`<div class="card" style="margin-top:10px;background:#11131b"><div>${esc(r.answer)}</div>`+(r.citations.length?`<div class="sub" style="margin-top:10px">${r.citations.map(c=>`[${c.n}] ${esc(c.publisher)} (${esc(c.domain)}) earned ${cents(c.cost_cents)}`).join('<br>')}</div><div style="margin-top:8px"><b class="good">This answer cost ${usd(r.total_cents)}</b> and paid ${r.citations.length} publisher${r.citations.length===1?'':'s'}. No answer was served from unpaid content.</div>`:'')+`</div>`;f.innerHTML=h;
+ }catch(e){f.innerHTML='';toast(e.message)}
+ busy=false;$('#askbtn').disabled=false;load()}
+async function setPrice(id,v){try{await api('/api/cp/publishers/'+id,{priceCents:v});load()}catch(e){toast(e.message);load()}}
+async function setBlock(id,b){try{await api('/api/cp/publishers/'+id,{blocked:b});load()}catch(e){toast(e.message)}}
+async function makeKey(){try{const r=await api('/api/apikey',{customerKey:CK});const b=$('#keybox');b.style.display='block';
+ b.textContent=`Try without a key (expect 402):\ncurl -i ${location.origin}/api/cp/content/coldbrew\n\nWith your key (shown once, only a hash is stored):\n${r.apiKey}\ncurl ${location.origin}/api/cp/content/coldbrew -H "Authorization: Bearer ${r.apiKey}"`}catch(e){toast(e.message)}}
+async function topup(c){try{const r=await api('/api/topup',{customerKey:CK,cents:c});location.href=r.url}catch(e){toast(e.message)}}
+async function portal(){try{const r=await api('/api/portal',{customerKey:CK});location.href=r.url}catch(e){toast(e.message)}}
+const q0=new URLSearchParams(location.search);if(q0.get('topup'))toast('Payment received. Wallet topped up.');if(q0.get('welcome'))toast('Subscribed. Ask a question.');
+load();
+</script></body></html>

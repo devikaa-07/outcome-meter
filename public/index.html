@@ -37,7 +37,7 @@ h3{margin:0 0 10px;font-size:14px}
 </style></head><body>
 <header>
   <h1>Outcome Meter<small>Bill clients only for AI-delivered work that passes their checks</small></h1>
-  <div><span id="auth"></span> <span id="mode" class="pill"></span> <button id="resetbtn" class="ghost small" style="display:none" onclick="resetAll()">Reset demo</button></div>
+  <div><a href="/stripe.html" style="color:var(--acc);margin-right:10px;font-size:13px">How Stripe is used</a><span id="auth"></span> <span id="mode" class="pill"></span> <button id="resetbtn" class="ghost small" style="display:none" onclick="resetAll()">Reset demo</button></div>
 </header>
 <main>
   <div class="card" id="steps"></div>
@@ -46,15 +46,19 @@ h3{margin:0 0 10px;font-size:14px}
     <div class="sub">Paste a published page URL. The server fetches it and runs the checks for free. You then confirm, and it is billed through Stripe only if every check passes.</div>
     <div class="row" style="margin-top:0">
       <select id="vcust" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></select>
-      <input id="vurl" placeholder="https://client-site.com/collections/example" style="flex:2;min-width:240px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
+      <textarea id="vurl" rows="2" placeholder="https://client-site.com/collections/example   (one URL per line, up to 10)" style="flex:2;min-width:240px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:vertical"></textarea>
       <input id="vkw" placeholder="target keyword (optional)" style="flex:1;min-width:160px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
       <button id="vbtn" onclick="verify()">Check page (free)</button>
     </div>
+    <div class="sub" style="margin:10px 0 0">Demo page for the watchdog: <code id="demourl"></code> <button class="ghost small" onclick="flipDemo(true)">Break it</button> <button class="ghost small" onclick="flipDemo(false)">Fix it</button> <span id="demostate"></span></div>
     <div id="vresult" style="margin-top:12px"></div></div>
   <div class="card"><h3>Agreed standard and spend limit</h3>
     <div class="sub">What counts as an approved deliverable for this client. Pages are checked against these rules, and a dispute re-check uses the same rules.</div>
     <div class="row" style="margin-top:0;align-items:center">
       <select id="scust" onchange="load()" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></select>
+      <select id="r_preset" onchange="applyPreset()" style="background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
+        <option value="">Start from a preset...</option><option value="balanced">Balanced default</option><option value="collection">E-commerce collection page</option>
+        <option value="product">Product page</option><option value="blog">Blog post</option><option value="light">Light check (no schema)</option></select>
       <label class="sub" style="margin:0">Title <input id="r_tmin" type="number" class="num"> to <input id="r_tmax" type="number" class="num"> chars</label>
       <label class="sub" style="margin:0">Meta <input id="r_mmin" type="number" class="num"> to <input id="r_mmax" type="number" class="num"> chars</label>
       <label class="sub" style="margin:0">Image alt at least <input id="r_alt" type="number" class="num"> %</label>
@@ -67,11 +71,21 @@ h3{margin:0 0 10px;font-size:14px}
       <input id="r_kw" placeholder="required keywords (comma separated, optional)" style="flex:1;min-width:220px;background:#0f1117;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px">
     </div>
     <div class="row" style="align-items:center">
+      <label class="sub" style="margin:0" title="0 = no guarantee">Guarantee window <input id="r_gd" type="number" class="num"> days</label>
+      <label class="sub" style="margin:0">Fix window <input id="r_fx" type="number" class="num"> min</label>
+      <label class="sub" style="margin:0">Re-check every <input id="r_ev" type="number" class="num"> min</label>
+      <span class="sub" style="margin:0">If a billed page breaks, the agency gets a fix window, then the client is credited automatically.</span>
+    </div>
+    <div class="row" style="align-items:center">
       <label class="sub" style="margin:0">Spend limit $ <input id="r_lim" type="number" class="num" style="width:90px"> (0 = none)</label>
       <button id="rbtn" onclick="saveStd()">Save standard</button><span id="rmsg" class="sub" style="margin:0"></span>
     </div></div>
   <div class="card"><h3>Deliverables (latest first)</h3>
     <table><thead><tr><th>Customer</th><th>Page</th><th>Standard</th><th>Checks passed</th><th>Result</th><th>Billed</th><th></th></tr></thead><tbody id="labels"></tbody></table></div>
+  <div class="card" id="agentcard"><h3>For AI agents (API)</h3>
+   <div class="sub">An AI agent can submit its own finished work and get paid only if it passes. It gets fix instructions when it fails, so it can repair the page and resubmit. No human in the loop.</div>
+   <div class="row" style="margin:8px 0"><button class="ghost" onclick="makeKey()">Create API key for the selected client</button></div>
+   <pre id="keybox" style="display:none;white-space:pre-wrap;word-break:break-all;background:#0d0f14;padding:10px;border-radius:8px;font-size:12px"></pre></div>
   <div class="card"><h3>Stripe webhook events</h3><div id="events" class="sub"></div>
     <button class="ghost small" onclick="replay()">Replay last event (tests de-duplication)</button></div>
 </main>
@@ -102,8 +116,19 @@ function renderSteps(s){
 }
 
 const $=s=>document.querySelector(s);
-const usd=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toFixed(2);
+let SYM='$';const SYMS={usd:'$',eur:'\u20ac',gbp:'\u00a3'};
+const usd=c=>(c<0?'-':'')+SYM+(Math.abs(c)/100).toFixed(2);
 async function portal(key){try{const r=await api('/api/portal',{customerKey:key});location.href=r.url}catch(e){toast(e.message)}}
+const PRESETS={
+  balanced:{titleMin:30,titleMax:65,metaMin:70,metaMax:160,altPct:90,singleH1:true,requireCanonical:true,requireIndexable:true,requireSchema:true},
+  collection:{titleMin:30,titleMax:60,metaMin:100,metaMax:155,altPct:95,singleH1:true,requireCanonical:true,requireIndexable:true,requireSchema:true},
+  product:{titleMin:30,titleMax:60,metaMin:120,metaMax:155,altPct:100,singleH1:true,requireCanonical:true,requireIndexable:true,requireSchema:true},
+  blog:{titleMin:35,titleMax:65,metaMin:110,metaMax:160,altPct:80,singleH1:true,requireCanonical:true,requireIndexable:true,requireSchema:true},
+  light:{titleMin:20,titleMax:70,metaMin:50,metaMax:200,altPct:70,singleH1:false,requireCanonical:false,requireIndexable:true,requireSchema:false}};
+function applyPreset(){const r=PRESETS[$('#r_preset').value];if(!r)return;
+  $('#r_tmin').value=r.titleMin;$('#r_tmax').value=r.titleMax;$('#r_mmin').value=r.metaMin;$('#r_mmax').value=r.metaMax;$('#r_alt').value=r.altPct;
+  $('#r_h1').checked=r.singleH1;$('#r_can').checked=r.requireCanonical;$('#r_idx').checked=r.requireIndexable;$('#r_sch').checked=r.requireSchema;
+  $('#rmsg').textContent='Preset loaded. Click Save standard to apply it.'}
 let _std=null;
 function fillStd(s){
   const sel=$('#scust'),opts=s.customers.map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join('');
@@ -113,9 +138,12 @@ function fillStd(s){
   $('#r_tmin').value=r.titleMin;$('#r_tmax').value=r.titleMax;$('#r_mmin').value=r.metaMin;$('#r_mmax').value=r.metaMax;$('#r_alt').value=r.altPct;
   $('#r_h1').checked=r.singleH1;$('#r_can').checked=r.requireCanonical;$('#r_idx').checked=r.requireIndexable;$('#r_sch').checked=r.requireSchema;
   $('#r_kw').value=r.keywords||'';$('#r_lim').value=(c.spend_limit_cents||0)/100;
+  $('#r_gd').value=c.guarantee_days;$('#r_fx').value=c.fix_minutes;$('#r_ev').value=c.watch_every_min;
 }
+async function makeKey(){try{const r=await api('/api/apikey',{customerKey:$('#vcust').value});const box=$('#keybox');box.style.display='block';
+ box.textContent=`API key (shown once, only a hash is stored):\n${r.apiKey}\n\ncurl -X POST ${location.origin}/api/v1/outcomes \\\n  -H "Authorization: Bearer ${r.apiKey}" -H "content-type: application/json" \\\n  -d '{"url":"https://your-page.com","bill":true}'\n\nOmit "bill" to check for free. Fix hints come back in failed_checks.`}catch(e){toast(e.message)}}
 async function saveStd(){
-  try{const r=await api('/api/rules',{customerKey:$('#scust').value,spendLimitUsd:$('#r_lim').value,rules:{
+  try{const r=await api('/api/rules',{customerKey:$('#scust').value,spendLimitUsd:$('#r_lim').value,guaranteeDays:$('#r_gd').value,fixMinutes:$('#r_fx').value,watchEveryMin:$('#r_ev').value,rules:{
     titleMin:$('#r_tmin').value,titleMax:$('#r_tmax').value,metaMin:$('#r_mmin').value,metaMax:$('#r_mmax').value,altPct:$('#r_alt').value,
     singleH1:$('#r_h1').checked,requireCanonical:$('#r_can').checked,requireIndexable:$('#r_idx').checked,requireSchema:$('#r_sch').checked,keywords:$('#r_kw').value}});
     _std=null;$('#rmsg').textContent='Saved. New checks use this standard.';setTimeout(()=>$('#rmsg').textContent='',4000);load()}catch(e){$('#rmsg').textContent=e.message}
@@ -128,10 +156,28 @@ async function pay(key){try{const r=await api('/api/checkout',{customerKey:key})
 async function topup(key,cents){try{const r=await api('/api/topup',{customerKey:key,cents});location.href=r.url}catch(e){toast(e.message)}}
 async function replay(){try{const r=await api('/api/replay-last-event',{});toast('Replayed event: '+r.result);load()}catch(e){toast(e.message)}}
 const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function checksHtml(cs){return cs.map(c=>`<div style="margin:2px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span></div>`).join('')}
-let _pending=null;
-async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';_pending=null;
-  try{const body={customerKey:$('#vcust').value,url:$('#vurl').value,keyword:$('#vkw').value};
+function checksHtml(cs){return cs.map(c=>`<div style="margin:2px 0"><span class="${c.pass?'pass':'fail'}">${c.pass?'PASS':'FAIL'}</span> ${esc(c.label)} <span class="sub">${esc(c.evidence)}</span>${c.fix?`<div class="sub" style="margin-left:44px;color:#ffb454">Fix: ${esc(c.fix)}</div>`:''}</div>`).join('')}
+async function flipDemo(broken){try{const r=await api('/api/demo/flip',{broken});$('#demostate').textContent=r.broken?'(currently broken)':'(currently passing)'}catch(e){toast(e.message)}}
+fetch('/api/demo/state').then(r=>r.json()).then(d=>{$('#demourl').textContent=d.url;$('#demostate').textContent=d.broken?'(currently broken)':'(currently passing)'}).catch(()=>{});
+let _pending=null,_pendingBatch=null;
+const urlList=()=>$('#vurl').value.split(/[\s,]+/).filter(Boolean);
+async function verifyBatch(urls){
+  const r=await api('/api/deliverables',{customerKey:$('#vcust').value,urls,keyword:$('#vkw').value,dryRun:true});
+  const ok=r.results.filter(x=>x.passed).map(x=>x.url);_pendingBatch=ok.length?{customerKey:$('#vcust').value,urls:ok,keyword:$('#vkw').value}:null;
+  $('#vresult').innerHTML=`<div class="${ok.length?'good':'flag'}">${ok.length} of ${r.results.length} pages pass every check. Nothing has been billed yet.</div>`
+   +(ok.length?`<div class="row" style="margin:8px 0"><button id="cbtn" onclick="confirmBatch()">Confirm and bill ${ok.length} page${ok.length>1?'s':''} = ${usd(r.total_cents!=null?r.total_cents:ok.length*r.price_cents)}</button><span class="sub" style="margin:0;align-self:center">Each page is re-checked as it is billed.</span></div>`:'')
+   +batchTable(r.results)}
+function batchTable(rs){return `<table style="margin-top:8px"><thead><tr><th>Page</th><th>Result</th><th></th></tr></thead><tbody>${rs.map(x=>`<tr><td>${esc(x.url)}</td>
+   <td class="${x.billed||x.passed?'pass':'fail'}">${x.error?esc(x.error):(x.billed?'Billed':(x.passed?'Passes':'Fails '+x.score))}</td>
+   <td>${x.proof?`<a href="${x.proof}" target="_blank" style="color:var(--acc)">Proof</a>`:(x.checks&&!x.passed?`<details><summary class="sub">What failed</summary>${checksHtml(x.checks.filter(c=>!c.pass))}</details>`:'')}</td></tr>`).join('')}</tbody></table>`}
+async function confirmBatch(){const b=$('#cbtn');if(!_pendingBatch)return;b.disabled=true;b.textContent='Billing...';
+  try{const r=await api('/api/deliverables',{..._pendingBatch,dryRun:false});_pendingBatch=null;
+   $('#vresult').innerHTML=`<div class="${r.billed?'good':'flag'}">Billed ${r.billed} page${r.billed===1?'':'s'}${r.stopped?'. Stopped: '+esc(r.stopped):'.'}</div>`+batchTable(r.results);load()}
+  catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}}
+async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checking...';$('#vresult').innerHTML='';_pending=null;_pendingBatch=null;
+  const ul=urlList();
+  if(ul.length>1){try{await verifyBatch(ul)}catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}b.disabled=false;b.textContent='Check page (free)';return}
+  try{const body={customerKey:$('#vcust').value,url:ul[0]||'',keyword:$('#vkw').value};
     const r=await api('/api/deliverable',{...body,dryRun:true});
     if(r.passed)_pending=body;
     $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?`All ${r.checks.length} checks passed. Nothing has been billed yet.`:'Failed '+r.score+' checks. Nothing billed, so fix the page and check again.'}</div>`
@@ -141,12 +187,14 @@ async function verify(){const b=$('#vbtn');b.disabled=true;b.textContent='Checki
 async function confirmBill(){const b=$('#cbtn');if(!_pending)return;b.disabled=true;b.textContent='Billing...';
   try{const r=await api('/api/deliverable',_pending);_pending=null;
     const sx=r.stripe?`<div class="sub" style="margin:6px 0"><b>Stripe:</b> meter event <code>${esc(r.stripe.event_name)}</code> sent (id <code>${esc(r.stripe.identifier)}</code>)${r.stripe.upcoming_total_cents!=null?` &rarr; upcoming invoice now <b>${usd(r.stripe.upcoming_total_cents)}</b>`:''}</div>`:'';
-    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'Confirmed. Billed.':'The page changed and now fails '+(r.checks.length-Number(r.score.split('/')[0]))+' check(s). Not billed.'}</div>`+sx+checksHtml(r.checks);load()}
+    const pf=r.proof?`<div class="sub" style="margin:6px 0"><a href="${r.proof}" target="_blank" style="color:var(--acc)">Open the proof receipt for this charge</a></div>`:'';
+    $('#vresult').innerHTML=`<div class="${r.passed?'good':'flag'}">${r.passed?'Confirmed. Billed.':'The page changed and now fails '+(r.checks.length-Number(r.score.split('/')[0]))+' check(s). Not billed.'}</div>`+sx+pf+checksHtml(r.checks);load()}
   catch(e){$('#vresult').innerHTML=`<div class="flag">${esc(e.message)}</div>`}}
 async function logout(){await api('/api/logout',{});location.href='/signup.html'}
 async function resetAll(){await api('/api/reset',{});load()}
 async function load(){
   const s=await api('/api/state');
+  window.FEAT=s.features||{};SYM=(s.customers.length&&s.customers.every(c=>c.cur===s.customers[0].cur))?(SYMS[s.customers[0].cur]||'$'):'$';
   renderSteps(s);
   fillStd(s);
   $('#resetbtn').style.display=s.operator||s.mode==='mock'?'':'none';
@@ -156,8 +204,8 @@ async function load(){
   if(sel.dataset.sig!==opts){sel.innerHTML=opts;sel.dataset.sig=opts;if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;else if(s.me)sel.value=s.me.key}
   $('#customers').innerHTML=s.customers.map(c=>`
    <div class="card ${c.losing_money?'loss':''}">
-    <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''} ${c.low_wallet?'<span class="pill" style="color:#ffb454;border-color:#ffb454">Low balance</span>':''}</h2>
-    <div class="sub">Pays ${usd(c.price_cents)} per approved deliverable</div>
+    <h2>${c.name} <span class="pill">${c.country}</span> ${s.me&&s.me.key===c.key?'<span class="pill live">you</span>':''} ${c.active?'<span class="pill live">subscribed</span>':''} ${c.low_wallet?'<span class="pill" style="color:#ffb454;border-color:#ffb454">Low balance</span>':''} ${c.pay_failed?'<span class="pill" style="color:#ff6b6b;border-color:#ff6b6b">Payment failed</span>':''}</h2>${c.pay_failed?'<div class="sub" style="color:#ff6b6b">The last invoice payment failed, so billing new pages is paused. Free checks still work. Fix the card with Manage billing and billing resumes automatically.</div>':''}
+    <div class="sub">${window.FEAT&&FEAT.tiers?`Volume pricing: ${FEAT.tiers.map((t,i)=>`${t.upTo==null?'after that':'first '+t.upTo}${i&&t.upTo!=null?' (next '+(t.upTo-FEAT.tiers[i-1].upTo)+')':''} ${usd(t.cents)}`).join(', ')}. Next page: ${usd(c.price_cents)}`:`Pays ${usd(c.price_cents)} per approved deliverable`}</div>
     <div class="kv">
      <span>Approved deliverables (metered)</span><span>${c.verified}</span>
      <span>Rejected by checks (never billed)</span><span>${c.rejected}</span>
@@ -167,18 +215,19 @@ async function load(){
      <span>Margin</span><span class="${c.losing_money?'flag':'good'}">${usd(c.margin_cents)} ${c.losing_money?' LOSING MONEY':''}</span>
      ${c.prepaid?`<span>Prepaid wallet</span><span class="${c.wallet_cents<c.price_cents?'flag':'good'}">${usd(c.wallet_cents)}${c.wallet_cents<c.price_cents?' EMPTY - work paused':''}</span>`:''}
      ${c.spend_limit_cents>0?`<span>Spend limit</span><span class="${c.net_billed_cents+c.price_cents>c.spend_limit_cents?'flag':''}">${usd(c.net_billed_cents)} of ${usd(c.spend_limit_cents)}</span>`:''}
-     <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}</span>
+     ${(c.cur||'usd')==='usd'&&c.verified>0?`<span>vs a flat $1,200 retainer</span><span class="${c.revenue_cents<=120000?'good':'flag'}">${c.revenue_cents<=120000?'saves '+usd(120000-c.revenue_cents):'costs '+usd(c.revenue_cents-120000)+' more'} (billed ${usd(c.revenue_cents)})</span>`:''}
+     <span>Upcoming invoice</span><span>${c.invoice&&c.invoice.error?'n/a':usd(c.invoice?c.invoice.total_cents:0)}${c.invoice&&c.invoice.tax_cents>0?` (incl. tax ${usd(c.invoice.tax_cents)})`:''}</span>
     </div>
     ${c.invoice&&c.invoice.error?`<div class="sub" style="margin-top:8px">${c.invoice.error}</div>`:''}
     <div class="row"><button class="ghost" onclick="pay('${c.key}')">Subscribe (Checkout)</button>
      <button class="ghost" onclick="location.href='/statement.html?c=${c.key}'">View statement</button>
      <button class="ghost" onclick="portal('${c.key}')">Manage billing</button>
-     <button class="ghost" onclick="topup('${c.key}',10000)">Top up $100</button>
-     <button class="ghost" onclick="topup('${c.key}',50000)">Top up $500</button></div>
+     <button class="ghost" onclick="topup('${c.key}',10000)">Top up ${SYM}100</button>
+     <button class="ghost" onclick="topup('${c.key}',50000)">Top up ${SYM}500</button></div>
    </div>`).join('');
   const lsig=JSON.stringify(s.labels);if(window._lsig!==lsig){window._lsig=lsig;
   $('#labels').innerHTML=s.labels.map(l=>`<tr><td>${esc(l.customer_key)}</td><td>${esc(l.text)}${l.evidence?`<details><summary class="sub">${esc(l.label)}</summary>${checksHtml(JSON.parse(l.evidence))}</details>`:''}</td><td>${l.gold}</td><td>${l.label}</td>
-   <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?'credited':'yes'):'no'}</td>
+   <td class="${l.verdict}">${l.verdict}</td><td>${l.billed?(l.disputed?`credited${l.credit_reason&&/Watchdog/.test(l.credit_reason)?' (automatic)':''}`:(l.first_fail_at?'<span class="flag">failing, fix window</span>':'yes')):'no'}${l.proof_token?` <a href="/proof.html?t=${l.proof_token}" target="_blank" style="color:var(--acc)">Proof</a>`:''}</td>
    <td>${l.billed&&!l.disputed?`<button class="ghost small" onclick="dispute('${l.id}')">Dispute</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="sub">Verify a deliverable above to start.</td></tr>';}
   $('#events').innerHTML=s.events.map(e=>`${e.received_at.slice(11,19)} <b>${e.type}</b> - ${e.summary}`).join('<br>')||'No events yet.';
 }
